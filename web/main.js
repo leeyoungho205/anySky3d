@@ -7,6 +7,7 @@ import { officialBuildings, searchOfficial, setVworldKey, vworldKey } from './vw
 import { aboutKey, askAbout, forget } from './building.js';
 import { osmAround } from './osm.js';
 import { kakaoKey, loadKakao, setKakaoKey } from './kakao.js';
+import { calm, createFlight } from './flight.js';
 import { paintGround } from './ground.js';
 import { photoWidth } from './photo.js';
 import { bindGestures } from './gestures.js';
@@ -26,7 +27,7 @@ const state = {
   mode: 'sun', date: today(), minute: 840, heat: false, photo: true,
   half: 900, labels: [], path: null, sun: [0, 0], ready: false,
 };
-let engine, sky, stream, ground, job, following, hands, playing = 0, queued = false, toastTimer;
+let engine, sky, stream, flight, ground, job, following, hands, playing = 0, queued = false, toastTimer;
 
 // ---- 알림 ----
 function toast(text) {
@@ -48,7 +49,24 @@ const inSky = () => state.mode !== 'map';
 function redraw() {
   if (queued || !state.ready) return;
   queued = true;
-  requestAnimationFrame(() => { queued = false; engine.render(); if (inSky()) sky.placeLabels(); else placeLabels(); });
+  requestAnimationFrame(() => { queued = false; if (!flight.on) draw(); });
+}
+/** 한 장면을 바로 그린다. away: 지도와 하늘 사이를 나는 중이면 서는 자리까지의 거리(m) */
+function draw(away) {
+  engine.render();
+  if (inSky() && !flight.on) sky.placeLabels(); else placeLabels(away);
+}
+/** 지금 화면을 배경까지 그대로 canvas에 옮긴다 */
+function copyView(c) {
+  const src = $('gl'), g = c.getContext('2d');
+  c.width = src.width; c.height = src.height;
+  const back = g.createLinearGradient(0, 0, 0, c.height * 0.7);
+  back.addColorStop(0, state.sky[0]); back.addColorStop(1, state.sky[1]);
+  g.fillStyle = back;
+  g.fillRect(0, 0, c.width, c.height);
+  engine.render(); // 그린 직후에 복사해야 내용이 남아 있다
+  g.drawImage(src, 0, 0);
+  return g;
 }
 function resize() {
   const c = $('gl'), k = Math.min(devicePixelRatio || 1, 2);
@@ -59,7 +77,7 @@ function resize() {
   if (inSky()) sky.drawBar(); else if (state.path) drawArc($('arc-svg'), state.path, state.minute, RANGE);
   redraw();
 }
-function placeLabels() {
+function placeLabels(away = Infinity) {
   const box = $('labels'), W = box.clientWidth, H = box.clientHeight;
   const p = engine.project(state.labelPoints);
   const used = [];
@@ -75,7 +93,11 @@ function placeLabels() {
   const pin = $('pin'), q = state.pin && engine.project(state.pin);
   pin.hidden = !q || !q[2];
   if (q) pin.style.transform = `translate(${q[0] * W}px,${q[1] * H}px)`;
-  const [yaw, pitch] = engine.camera();
+  // 하늘을 보는 자리
+  const spot = $('spot'), at = state.spot && away > 25 ? engine.project(state.spot) : null;
+  spot.hidden = !at?.[2];
+  if (at) spot.style.transform = `translate(${at[0] * W}px,${at[1] * H}px)`;
+  const [yaw, pitch] = engine.view_heading();
   $('needle').style.transform = `rotate(${-yaw}deg)`;
   $('flat').setAttribute('aria-pressed', pitch > 85);
 }
@@ -231,16 +253,29 @@ function showMode() {
   document.body.dataset.mode = state.mode;
   for (const b of document.querySelectorAll('[data-go]')) b.setAttribute('aria-pressed', String(b.dataset.go === state.mode));
 }
+/** 지도와 하늘을 오갈 때 서는 자리를 가리키는 말. 지도에 닿은 뒤에는 잠깐 남는다 */
+let spotting;
+function spot(text) {
+  clearTimeout(spotting);
+  if (text) {
+    const [x, z, , y] = engine.eye();
+    state.spot = new Float64Array([x, y, z]);
+    $('spot').lastElementChild.textContent = text;
+  } else spotting = setTimeout(() => { state.spot = null; $('spot').hidden = true; }, inSky() ? 0 : 5000);
+}
 async function setMode(mode, saved) {
   if (!state.ready) return;
+  flight.skip();
   stop(); sky.stop(); walk(0);
   closeCard();
-  const was = inSky();
+  const was = inSky(), fly = was !== (mode !== 'map') && !saved && !calm();
+  if (fly && was) flight.freeze();
   state.mode = mode;
   showMode();
   // 지도를 끌어 옮겼으면 그곳에 서고, 걸어서 옮겼으면 지도도 그곳을 보여 준다
   if (!was && inSky() && state.went === 'map') { const c = engine.camera(); engine.stand_at(c[3], c[4]); }
-  if (was && !inSky() && state.went === 'sky') { const c = engine.camera(), e = engine.eye(); engine.set_camera(c[0], c[1], c[2], e[0], e[1]); }
+  // 하늘에서 지도로 가면 서 있던 자리를 가운데 두고, 보던 쪽이 그대로 위가 된다
+  if (was && !inSky()) { const c = engine.camera(), e = engine.eye(); engine.set_camera(engine.look()[0], c[1], c[2], e[0], e[1]); }
   if (was !== inSky()) state.went = null;
   if (inSky()) { sky.enter(mode, saved); markDay(); }
   else {
@@ -250,6 +285,12 @@ async function setMode(mode, saved) {
     engine.set_modes(true, state.heat);
   }
   resize();
+  if (fly) {
+    spot(inSky() ? '여기에 서서 봅니다' : '여기서 보았습니다');
+    await flight.run(inSky());
+    if (state.mode !== mode) return;
+    spot();
+  }
   saveHash();
   moved();
 }
@@ -262,6 +303,7 @@ async function go(lat, lon, { radius = state.radius, camera, eye, saved } = {}) 
     return false;
   }
   job?.abort(); following?.abort();
+  flight.skip();
   const mine = job = new AbortController();
   stop(); sky.stop(); walk(0);
   busy('지도 자료를 받는 중');
@@ -320,6 +362,7 @@ function assemble(lat, lon, radius, data, keep) {
     try { vstate(`건물 ${engine.add_official(data.official)}채를 받았습니다.`); } catch (e) { data.official = null; vstate(`V-World 자료를 읽지 못해 기본 건물 자료를 씁니다. (${e.message})`); }
   }
   const info = JSON.parse(engine.build(keep));
+  state.spot = null;
   Object.assign(state, { lat, lon, radius, half: info.half, stats: info.stats, ready: true });
   scout();
   ground = paintGround(engine, info.half, 2048);
@@ -379,7 +422,7 @@ function moved() {
 }
 async function settle() {
   if (!state.ready) return;
-  if (hands.held() || walking.dir) { settling = setTimeout(settle, 200); return; }
+  if (hands.held() || walking.dir || flight.on) { settling = setTimeout(settle, 200); return; }
   stream.update();
   const [lat, lon, off] = engine.drift();
   if (off > state.radius * 0.35) { if (await follow(lat, lon)) return; }
@@ -397,7 +440,7 @@ async function follow(lat, lon, { now = false } = {}) {
     data.photo = await Promise.race([shot, late]);
     // 지형을 못 받은 채로 바꾸면 땅이 갑자기 꺼진다
     if (data.flat) throw new Error('지형 없음');
-    while (!now && !mine.signal.aborted && (hands.held() || performance.now() - lastMove < 250)) await wait(60);
+    while (!now && !mine.signal.aborted && (hands.held() || flight.on || performance.now() - lastMove < 250)) await wait(60);
     if (mine.signal.aborted) return false;
     assemble(lat, lon, state.radius, data, true);
     state.lost = false;
@@ -549,14 +592,8 @@ async function saveGlb() {
   busy('');
 }
 async function savePng() {
-  const src = $('gl'), c = h('canvas', { width: src.width, height: src.height }), g = c.getContext('2d');
-  const sky = g.createLinearGradient(0, 0, 0, c.height * 0.7);
-  sky.addColorStop(0, state.sky[0]); sky.addColorStop(1, state.sky[1]);
-  g.fillStyle = sky;
-  g.fillRect(0, 0, c.width, c.height);
-  engine.render(); // 그린 직후에 복사해야 내용이 남아 있다
-  g.drawImage(src, 0, 0);
-  const k = c.width / src.clientWidth;
+  flight.skip();
+  const c = h('canvas'), g = copyView(c), k = c.width / $('gl').clientWidth;
   g.font = `${12 * k}px sans-serif`;
   const dark = inSky() || state.photo;
   g.fillStyle = dark ? '#fff' : '#16284a';
@@ -602,6 +639,8 @@ function bind() {
       redraw();
     },
   };
+  // 나는 동안 화면을 누르거나 굴리면 바로 도착한다
+  for (const k of ['pointerdown', 'wheel', 'keydown']) $('stage').addEventListener(k, (e) => { if (flight.on && e.key !== 'Tab') { flight.skip(); e.stopPropagation(); if (k !== 'pointerdown') e.preventDefault(); } }, { capture: true, passive: false });
   bindGestures($('gl'), hands);
   for (const b of document.querySelectorAll('[data-walk]')) {
     b.addEventListener('pointerdown', (e) => { b.setPointerCapture(e.pointerId); walk(+b.dataset.walk); });
@@ -709,13 +748,14 @@ async function start() {
     const module = await WebAssembly.compile(Uint8Array.from(atob(globalThis.BYEOT_WASM), (c) => c.charCodeAt(0)));
     await init({ module_or_path: module });
     engine = new Engine($('gl'), matchMedia('(pointer: coarse)').matches ? 2048 : 4096);
+    flight = createFlight({ engine, veil: $('veil'), paint: copyView, draw });
     sky = createSky({ engine, state, redraw, save: saveHash, toast });
     let slow;
     stream = createStream({
       engine, module, sources: photoSources, onPhoto: (name) => { $('credit-photo').textContent = ` · 위성사진 ${name}`; },
       onAdd: redraw,
       // 둘레 건물이 해를 가릴 수 있으니 보이는 때를 다시 잰다
-      onIdle: () => { if (inSky() && state.ready && !walking.dir) { engine.settle(); sky.refresh(); redraw(); } },
+      onIdle: () => { if (flight.on) { state.walked = true; return; } if (inSky() && state.ready && !walking.dir) { engine.settle(); sky.refresh(); redraw(); } },
       onBusy: (n) => { clearTimeout(slow); if (n) slow = setTimeout(() => more('둘레 지도를 이어 받는 중'), 700); else more(''); },
     });
   } catch (e) {

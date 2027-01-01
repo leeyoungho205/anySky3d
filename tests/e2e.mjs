@@ -11,7 +11,7 @@ const URL_ = new URL('../index.html', import.meta.url).href;
 const browser = await pw.chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
 
 async function open(hash = '', opt = {}) {
-  const ctx = await browser.newContext({ locale: 'ko-KR', viewport: { width: 1280, height: 800 }, acceptDownloads: true, ...opt });
+  const ctx = await browser.newContext({ locale: 'ko-KR', viewport: { width: 1280, height: 800 }, acceptDownloads: true, reducedMotion: 'reduce', ...opt });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   page.errors = [];
@@ -503,6 +503,54 @@ const tests = {
     await p.waitForFunction(() => document.querySelector('#card h2').textContent === '시험아파트 105동');
     assert.match(await text(p, '.who'), /용도아파트.*주소서울 시험로 1.*시험카페카페/);
     assert.ok(!p.url().includes('KAKAO-TEST'), '공유 주소에 키가 들어가면 안 된다');
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '지도와 하늘을 오갈 때 서는 자리로 내려앉고 그 자리에서 떠오른다'() {
+    const p = await open('#at=37.69183,129.0331&r=600&d=2026-12-22&t=840&cam=320,40,520,60,0', { reducedMotion: 'no-preference' });
+    await p.evaluate(() => {
+      window.seen = [];
+      const look = () => { const s = document.querySelector('#spot'); seen.push({ fly: document.body.dataset.fly, spot: !s.hidden && s.textContent, turn: +document.querySelector('#needle').style.transform.match(/-?[\d.]+/)[0] }); requestAnimationFrame(look); };
+      look();
+    });
+    const landed = () => p.waitForFunction(() => !document.body.dataset.fly, null, { timeout: 40000 });
+    const steps = async (dir) => { const l = (await p.evaluate(() => seen.splice(0))).filter((v) => v.fly === dir); assert.ok(l.length > 5, `${dir} ${l.length}장면`); return l; };
+    await p.click('[data-go=sun]');
+    await p.waitForFunction(() => document.body.dataset.fly === 'down'); await landed();
+    const down = await steps('down');
+    assert.ok(down.some((v) => v.spot === '여기에 서서 봅니다'), '서는 자리를 알려 준다');
+    assert.ok(new Set(down.map((v) => Math.round(v.turn))).size > 4, '방향이 조금씩 돈다');
+    assert.match(p.url(), /v=sun/);
+    assert.equal(await p.isVisible('#spot'), false);
+    await p.waitForFunction(() => document.querySelector('#veil').hidden);
+    assert.ok(await p.$$eval('#sky-labels>span', (l) => l.some((e) => e.style.visibility === 'visible')), '하늘 이름표가 보인다');
+    const az = +p.url().match(/look=([\d.]+)/)[1];
+    await p.click('[data-go=map]');
+    await p.waitForFunction(() => document.body.dataset.fly === 'up'); await landed();
+    assert.ok((await steps('up')).some((v) => v.spot === '여기서 보았습니다'));
+    await p.waitForFunction(() => /v=map/.test(location.hash));
+    const cam = p.url().match(/cam=([^&]+)/)[1].split(',').map(Number);
+    assert.ok(Math.abs(cam[0] - az) < 0.2, `보던 쪽이 위가 된다: ${cam[0]} ${az}`);
+    assert.equal(cam[1], 40, '기울기는 처음 그대로다');
+    assert.equal(cam[2], 520, '거리도 처음 그대로다');
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '날아가는 중에 누르면 바로 도착하고, 움직임 줄이기를 켠 기기에서는 날지 않는다'() {
+    const p = await open(near, { reducedMotion: 'no-preference' });
+    const fly = () => p.evaluate(() => document.body.dataset.fly);
+    await p.click('[data-go=moon]'); assert.equal(await fly(), 'down');
+    await p.mouse.click(700, 300);
+    assert.equal(await fly(), undefined); assert.match(p.url(), /v=moon/);
+    // 내려앉는 중에 마음을 바꿔도 마지막에 고른 곳으로 간다
+    await p.click('[data-go=map]'); await p.waitForFunction(() => document.body.dataset.fly === 'up');
+    await p.click('[data-go=star]'); await p.waitForFunction(() => document.body.dataset.fly === 'down');
+    await p.click('[data-go=map]'); await p.waitForFunction(() => document.body.dataset.fly === 'up');
+    await p.mouse.move(700, 300); await p.mouse.wheel(0, 100);
+    await p.waitForFunction(() => /v=map/.test(location.hash) && !document.body.dataset.fly);
+    assert.equal(await p.isHidden('#card'), true, '누른 것이 건물 고르기가 되면 안 된다');
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await p.click('[data-go=sun]'); assert.equal(await fly(), undefined); assert.match(p.url(), /v=sun/);
     assert.deepEqual(p.errors, []);
     return p;
   },

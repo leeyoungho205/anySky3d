@@ -5,7 +5,7 @@ use crate::sky_render::{SkyRenderer, SkyView};
 use crate::stream::EYE;
 use crate::{err, Engine};
 use engine_core::atmosphere::{limiting_magnitude, Atmosphere, SkyLight};
-use engine_core::camera::{Camera, Look};
+use engine_core::camera::{between, Camera, Look, NEAR};
 use engine_core::far::{far_tiles, FarTerrain, Skyline, FAR_ZOOM};
 use engine_core::geo::{point_in_rings, Frame};
 use engine_core::sky::{self, Sky, Time, Vec3};
@@ -125,7 +125,7 @@ impl SkyState {
             names: serde_json::from_str(NAMES).map_err(|e| e.to_string())?,
             now: None,
             minute: 0.0,
-            look: Look { eye: [0.0, EYE, 0.0], fov: 60.0, roll: 0.0 },
+            look: Look { eye: [0.0, EYE, 0.0], fov: 60.0, roll: 0.0, near: NEAR },
             yaw: 90.0,
             alt: 10.0,
             on: false,
@@ -300,6 +300,19 @@ impl Engine {
         cam
     }
 
+    /// 지금 화면을 그리는 지도 쪽 카메라. 지도와 하늘 사이를 나는 중이면 그 사이 어딘가다
+    pub(crate) fn map_camera(&self) -> Camera {
+        let Some((s, rise)) = self.flight else { return self.cam };
+        let mut c = between(&self.cam, &self.sky_camera(), s, rise);
+        if let (Some(l), true) = (&mut c.look, s < 1.0) {
+            // 언덕을 넘을 때 땅속으로 들어가지 않는다
+            if let Some(g) = self.ground_at(l.eye[0], l.eye[2]) {
+                l.eye[1] = l.eye[1].max(g + EYE);
+            }
+        }
+        c
+    }
+
     fn onto_screen(&self) -> impl Fn(Vec3) -> [f32; 3] {
         let cam = self.sky_camera();
         let (r, u, f) = cam.axes();
@@ -396,6 +409,37 @@ impl Engine {
         self.s.far = Some(far);
         self.update_skyline();
         Ok(())
+    }
+
+    // ---- 지도와 하늘 사이를 날기 ----
+
+    /// s: 0 지도를 보던 자리, 1 땅에 선 자리. 눈에서 서는 자리까지의 거리(m)를 돌려준다.
+    /// 나는 동안에는 하늘 대신 지도를 보던 때의 햇빛으로 땅을 보여 준다.
+    pub fn fly(&mut self, s: f64) -> f64 {
+        let rise = match self.flight {
+            Some(f) => f.1,
+            None => {
+                self.r.invalidate_shadow();
+                self.clear_rise()
+            }
+        };
+        self.flight = Some((s.clamp(0.0, 1.0), rise));
+        let (a, b) = (self.map_camera().eye(), self.s.look.eye);
+        (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+    }
+    /// 다 왔다. 이제부터 지도나 하늘을 평소처럼 그린다
+    pub fn land(&mut self) {
+        self.flight = None;
+        self.r.invalidate_shadow();
+    }
+    /// 선 자리 뒤쪽으로 건물에 막히지 않고 내려올 수 있는 가장 완만한 각도(°)
+    fn clear_rise(&self) -> f64 {
+        let Some(s) = &self.scene else { return 32.0 };
+        let y = self.s.yaw.to_radians();
+        (0..7).map(|i| 32.0 + 9.0 * i as f64).find(|p| {
+            let (sin, cos) = p.to_radians().sin_cos();
+            !s.occluded(self.s.look.eye, [-y.sin() * cos, sin, y.cos() * cos])
+        }).unwrap_or(86.0)
     }
 
     // ---- 보는 자리와 방향 ----
@@ -583,7 +627,6 @@ impl Engine {
         self.update_sky()?;
         let now = self.s.now.unwrap();
         let (s, m) = (now.sun(), now.moon());
-        self.sun = s.dir;
         let hid = |b: &sky::Body, r: f64| (b.alt + r < self.s.skyline.at(b.az)) as u8 as f64;
         Ok(vec![s.az, s.alt, m.az, m.alt, now.moon_lit(), now.elongation(), self.s.limit, hid(&s, sky::SUN_RADIUS), hid(&m, 0.0), self.s.trail])
     }

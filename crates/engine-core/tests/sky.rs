@@ -155,7 +155,7 @@ fn locked_camera_turns_with_the_sky() {
     use engine_core::camera::{dot, Camera, Look};
     let d = Date { year: 2027, month: 1, day: 1 };
     let at = |m: f64| Sky::new(37.5, 127.0, Time::kst(d, m));
-    let look = |roll| Some(Look { eye: [0.0; 3], fov: 60.0, roll });
+    let look = |roll| Some(Look { eye: [0.0; 3], fov: 60.0, roll, near: 0.3 });
     let mut c = Camera { look: look(0.0), target: [0.0; 3], yaw: 30.0, pitch: -40.0, dist: 1.0, aspect: 1.5 };
     let (r, _, f) = c.axes();
     let (er, ef) = (at(1200.0).to_equator(r), at(1200.0).to_equator(f));

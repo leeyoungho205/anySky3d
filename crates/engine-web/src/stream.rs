@@ -118,8 +118,9 @@ impl Chunks {
 impl Engine {
     /// 지도를 보고 있는 곳(장면 좌표)
     pub(crate) fn focus(&self) -> [f64; 2] {
-        let p = if self.s.on { self.s.look.eye } else { self.cam.target };
-        [p[0], p[2]]
+        let (map, sky) = (self.cam.target, self.s.look.eye);
+        let s = self.flight.map_or(self.s.on as u8 as f64, |f| f.0);
+        [map[0] + (sky[0] - map[0]) * s, map[2] + (sky[2] - map[2]) * s]
     }
     /// 땅 높이. 읽어 둔 지도가 없는 곳이면 None
     pub(crate) fn ground_at(&self, x: f64, z: f64) -> Option<f64> {

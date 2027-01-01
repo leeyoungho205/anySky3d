@@ -43,7 +43,10 @@ pub struct Look {
     pub fov: f64,
     /// 화면이 기울어진 각도(°). 별을 고정하고 볼 때만 0이 아니다
     pub roll: f64,
+    /// 그리기 시작하는 거리(m). 땅에 서면 NEAR, 날아오를 때는 멀어진다
+    pub near: f64,
 }
+pub const NEAR: f64 = 0.3;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
@@ -105,8 +108,8 @@ impl Camera {
     }
 
     pub fn view_proj(&self, scene_size: f64) -> [f64; 16] {
-        if self.look.is_some() {
-            return self.view_proj_range(0.3, scene_size * 4.0);
+        if let Some(l) = &self.look {
+            return self.view_proj_range(l.near, scene_size * 4.0 + (l.near - NEAR) * 50.0);
         }
         self.view_proj_range((self.dist * 0.02).max(0.5), self.dist + scene_size * 4.0)
     }
@@ -147,6 +150,37 @@ impl Camera {
 
     pub fn zoom(&mut self, factor: f64, max: f64) {
         self.dist = (self.dist * factor).clamp(40.0, max);
+    }
+}
+
+fn smooth(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// 지도와 하늘 사이를 나는 카메라. s가 0이면 지도를 보던 그대로, 1이면 땅에 선 눈 그대로다.
+/// 서는 자리를 바라보며 내려앉고, 다 와서 고개를 든다. rise는 마지막에 내려오는 각도(°).
+pub fn between(map: &Camera, sky: &Camera, s: f64, rise: f64) -> Camera {
+    let Some(stand) = sky.look else { return *map };
+    let mix = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    let turn = (sky.yaw - map.yaw + 540.0).rem_euclid(360.0) - 180.0;
+    let (yaw, low) = (map.yaw + turn * smooth(0.0, 0.75, s), mix(map.pitch, rise, smooth(0.0, 0.6, s)));
+    // 멀 때는 빠르게, 가까워질수록 천천히 다가간다
+    const SOFT: f64 = 80.0;
+    let dist = SOFT * ((1.0 + map.dist / SOFT).powf(1.0 - smooth(0.0, 1.0, s)) - 1.0);
+    let c: [f64; 3] = std::array::from_fn(|i| mix(map.target[i], stand.eye[i], smooth(0.0, 0.55, s)));
+    let at = Camera { look: None, target: c, yaw, pitch: low, dist, aspect: map.aspect };
+    let tan = (mix(map.tan_half().ln(), sky.tan_half().ln(), smooth(0.25, 1.0, s))).exp();
+    let short = if map.aspect < 1.0 { tan * map.aspect } else { tan };
+    Camera {
+        look: Some(Look {
+            eye: at.eye(),
+            fov: 2.0 * short.atan().to_degrees(),
+            roll: stand.roll * smooth(0.6, 1.0, s),
+            near: (dist * 0.02).max(NEAR),
+        }),
+        pitch: mix(low, sky.pitch, smooth(0.55, 1.0, s)),
+        ..at
     }
 }
 

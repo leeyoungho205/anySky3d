@@ -48,6 +48,8 @@ pub struct Engine {
     picked: Option<[f64; 2]>,
     s: sky_api::SkyState,
     c: stream::Chunks,
+    /// 지도와 하늘 사이를 나는 중: (어디쯤인가 0~1, 내려오는 각도)
+    flight: Option<(f64, f64)>,
 }
 
 #[wasm_bindgen]
@@ -81,6 +83,7 @@ impl Engine {
             selected: None,
             picked: None,
             c: stream::Chunks::default(),
+            flight: None,
         })
     }
 
@@ -295,6 +298,11 @@ impl Engine {
         let max = self.scene.as_ref().map_or(5000.0, |s| s.half * 6.0);
         self.cam.zoom(factor, max);
     }
+    /// 화면에 보이는 [방위, 내려다보는 각도]. 나는 중이면 그때그때의 값
+    pub fn view_heading(&self) -> Vec<f64> {
+        let c = self.map_camera();
+        vec![c.yaw, c.pitch]
+    }
     /// [방위, 내려다보는 각도, 거리, 중심 x, 중심 z]
     pub fn camera(&self) -> Vec<f64> {
         vec![self.cam.yaw, self.cam.pitch, self.cam.dist, self.cam.target[0], self.cam.target[2]]
@@ -310,7 +318,7 @@ impl Engine {
     }
     /// 이름표들의 화면 위치: 점마다 (x 0~1, y 0~1, 앞에 있으면 1). 입력은 x, y, z 반복.
     pub fn project(&self, pts: &[f64]) -> Vec<f32> {
-        let m = self.cam.view_proj(self.scene.as_ref().map_or(1000.0, |s| s.half));
+        let m = self.map_camera().view_proj(self.scene.as_ref().map_or(1000.0, |s| s.half));
         pts.chunks_exact(3)
             .flat_map(|p| {
                 let r = |i: usize| m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i];
@@ -321,15 +329,16 @@ impl Engine {
     }
 
     pub fn render(&mut self) {
-        if self.s.on {
+        if self.s.on && self.flight.is_none() {
             self.render_sky();
             return;
         }
         let Some(s) = &self.scene else { return };
         let chunks = self.c.draws(&s.frame);
         let (low, high) = self.c.range(s.terrain.min, s.top());
+        let cam = self.map_camera();
         let view = View {
-            camera: &self.cam,
+            camera: &cam,
             width: self.size.0,
             height: self.size.1,
             sun: self.sun,

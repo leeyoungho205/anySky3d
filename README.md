@@ -1,4 +1,4 @@
-# anySky3d 0.4
+# anySky3d 0.5
 
 고른 장소에서 **해돋이, 달 모양의 변화, 별의 일주 운동**을 날씨와 상관없이 보는 교육용 웹앱. 동네 그림자와 일조 시간도 잰다. 핵심 엔진은 Rust다.
 
@@ -57,6 +57,8 @@
 | 키보드 화살표 | 지도를 옮긴다 | ↑↓ 걷기, ←→ 돌아보기 |
 | ∧ ∨ 단추 | | 누르고 있는 동안 걷는다 (점점 빨라진다) |
 
+지도와 하늘을 오갈 때는 시점이 이어진다. 지도에서 하늘 탭을 누르면 "여기에 서서 봅니다" 표시가 있는 자리로 내려앉아 고개를 들고, 하늘에서 지도 탭을 누르면 서 있던 자리에서 떠오르며 보던 방향이 지도의 위쪽이 된다. 화면을 누르면 바로 도착한다. 기기에서 "움직임 줄이기"를 켜면 날지 않고 바로 바뀐다.
+
 걷다가 지도 탭을 누르면 걸어온 곳이, 지도를 끌다가 하늘 탭을 누르면 지도 가운데가 이어진다.
 
 ## 수업에 쓰는 예
@@ -92,7 +94,7 @@ crates/engine-core   순수 Rust 엔진 (브라우저 없이 시험 가능)
 crates/engine-web    WebGL2 렌더러(Rust)와 JS 창구
 index.html           완성된 앱 (npm run build가 만든다. 직접 고치지 않는다)
 web/                 화면 (JavaScript). 하늘은 sky.js, 지도는 main.js, V-World는 vworld.js,
-                     위성사진은 photo.js, 건물 이름은 building.js·osm.js·kakao.js,
+                     위성사진은 photo.js, 시점 전환은 flight.js, 건물 이름은 building.js·osm.js·kakao.js,
                      이어 받기는 stream.js와 작업자 스레드 worker.js
 scripts/make_sky.py  별 목록 만들기
 ```

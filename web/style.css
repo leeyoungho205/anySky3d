@@ -29,10 +29,14 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
 #gl{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
 #gl:active{cursor:grabbing}
 #gl:focus-visible{outline-offset:-3px}
+#veil{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #labels{position:absolute;inset:0;overflow:hidden;pointer-events:none}
 #labels span{position:absolute;left:0;top:0;font-size:12.5px;font-weight:600;white-space:nowrap;color:#16284a;
   text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 3px #fff,0 0 5px #fff;will-change:transform}
 #pin{position:absolute;left:-8px;top:-8px;width:16px;height:16px;border-radius:50%;background:#16284a;border:3px solid #fff;box-shadow:0 0 0 2px #16284a,0 2px 6px rgb(0 0 0/.4);pointer-events:none}
+#spot{position:absolute;left:0;top:0;pointer-events:none}
+#spot::after{content:"";position:absolute;left:-7px;top:-7px;width:14px;height:14px;border-radius:50%;background:#ffb81c;border:3px solid #fff;box-shadow:0 1px 5px rgb(0 0 0/.5)}
+#spot span{position:absolute;left:0;bottom:16px;transform:translateX(-50%);white-space:nowrap;background:#16284a;color:#fff;font-weight:700;font-size:14px;padding:5px 11px;border-radius:99px;box-shadow:0 2px 8px rgb(0 0 0/.35)}
 #labels .station{background:#16284a;color:#fff;text-shadow:none;padding:1px 8px;border-radius:99px}
 #labels .place{font-size:14px;font-weight:700}
 
@@ -142,9 +146,9 @@ input[type=range]{width:100%;accent-color:var(--sun);height:28px}
   border-radius:12px;padding:12px 18px;box-shadow:var(--shadow)}
 
 /* ---- 하늘 보기 ---- */
-body:not([data-mode=map]) :is(.map-only,#labels,#pin),body[data-mode=map] :is(.sky-only,#sky-labels){display:none!important}
+body:not([data-mode=map]) .map-only,body:not([data-mode=map],[data-fly]) :is(#labels,#pin),body[data-mode=map] :is(.sky-only,#sky-labels),body[data-fly] #sky-labels{display:none!important}
 body:not([data-mode=moon]) .moon-only,body:not([data-mode=star]) .star-only,body:is([data-mode=moon],[data-mode=star]) .sun-map{display:none!important}
-body:not([data-mode=map]) #stage{background:#0a1024}
+body:not([data-mode=map],[data-fly]) #stage{background:#0a1024}
 #tabs{display:flex;gap:2px;margin:-4px -4px 8px;border-bottom:1px solid var(--line)}
 #tabs button{flex:1;height:44px;font-weight:700;color:var(--ink2);white-space:nowrap;border-radius:9px 9px 0 0}
 #tabs button:hover{background:var(--soft)}
@@ -232,3 +236,4 @@ body:not([data-mode=map]) #credit,#credit:has(#credit-photo:not([hidden]):not(:e
   #credit{font-size:9px!important;letter-spacing:-.02em;line-height:1.25;bottom:max(2px,env(safe-area-inset-bottom));padding:0 8px}
 }
 @media (prefers-reduced-motion:reduce){#busy i,#more i{animation:none}}
+@media (min-width:761px) and (max-width:1080px){#credit{font-size:9.5px;letter-spacing:-.02em;white-space:nowrap}}
