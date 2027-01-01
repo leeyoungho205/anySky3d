@@ -315,3 +315,38 @@ fn 바다는_해수면으로_낮춘다() {
     close(t.height(300.0, 0.0), 0.0, 1e-6, "바다");
     close(t.height(-300.0, 0.0), 7.0, 1e-6, "땅");
 }
+
+#[test]
+fn 건물_안의_가게와_대장의_이름을_찾는다() {
+    let (lat, lon) = (37.5235, 126.9255);
+    let mut b = SceneBuilder::new(lat, lon, 300.0);
+    let d = 0.0003;
+    let ring = [[lon - d, lat - d], [lon + d, lat - d], [lon + d, lat + d], [lon - d, lat + d], [lon - d, lat - d]];
+    let n = b
+        .add_official(&format!(
+            r#"[{{"geometry":{{"type":"Polygon","coordinates":[{ring:?}]}},"properties":{{"height":"30","bld_nm":" 시험아파트 ","dong_nm":101,"usability":"02001"}}}}]"#
+        ))
+        .unwrap();
+    assert_eq!(n, 1);
+    let vector = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/sample/13968-6347.pbf")).unwrap();
+    b.add_vector(13968, 6347, &vector).unwrap();
+    let s = b.build();
+    let info = s.buildings[0].info.as_ref().unwrap();
+    assert_eq!((info.name.as_str(), info.dong.as_str(), info.usage.as_str()), ("시험아파트", "101", "02001"));
+    // 기본 자료로 세운 건물들에서
+    let mut b = SceneBuilder::new(lat, lon, 300.0);
+    b.add_vector(13968, 6347, &vector).unwrap();
+    let s = b.build();
+    assert!(s.spots.len() > 100, "{}", s.spots.len());
+    assert!(s.spots.iter().all(|p| p.class != "bus"), "버스 정류장은 건물 안의 곳이 아니다");
+    // 안쪽 점은 정말 안에 있고, 찾은 곳은 모두 건물 둘레 1.5 m 안에 있다
+    let mut found = 0;
+    for (i, b) in s.buildings.iter().enumerate() {
+        assert!(point_in_rings(b.inside(), &b.rings), "{i}");
+        for p in s.spots_in(i) {
+            found += 1;
+            assert!(p.at[0] > b.bbox[0] - 1.5 && p.at[0] < b.bbox[2] + 1.5 && p.at[1] > b.bbox[1] - 1.5 && p.at[1] < b.bbox[3] + 1.5);
+        }
+    }
+    assert!(found > 20, "{found}");
+}

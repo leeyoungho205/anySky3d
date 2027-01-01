@@ -1,13 +1,15 @@
 // 이어지는 지도: 보는 곳 둘레의 조각을 가까운 것부터 미리 받아 세운다.
 import { ChunkMaker } from './engine/engine_web.js';
 import { makeChunk } from './chunk.js';
+import { makePhoto, photoWidth } from './photo.js';
 import { tile } from './tiles.js';
 
 /** 작업자 스레드를 띄운다. 막힌 곳에서는 화면 스레드에서 만든다. */
 function createMaker(module) {
   let local, worker, next = 0;
   const waiting = new Map();
-  const here = (job) => makeChunk(local ??= new ChunkMaker(), job, Object.assign(document.createElement('canvas'), { width: job.size, height: job.size }));
+  const paper = (width, height) => Object.assign(document.createElement('canvas'), { width, height });
+  const here = (job) => (job.photo ? makePhoto(job.photo, paper(job.photo.w, job.photo.h)) : makeChunk(local ??= new ChunkMaker(), job, paper(job.size, job.size)));
   const ready = new Promise((done) => {
     try {
       if (typeof OffscreenCanvas === 'undefined') throw new Error('OffscreenCanvas 없음');
@@ -43,12 +45,36 @@ function createMaker(module) {
 
 const RETRY = 10000;
 
-export function createStream({ engine, module, onAdd, onIdle, onBusy }) {
+/** sources: 위성사진 주소 목록. 앞의 것이 안 되면 다음 것을 쓰고, 모두 안 되면 그린 지면을 그대로 둔다 */
+export function createStream({ engine, module, sources, onPhoto, onAdd, onIdle, onBusy }) {
   const coarse = matchMedia('(pointer: coarse)').matches;
   const base = coarse ? 1100 : 1500, size = coarse ? 1024 : 1536;
   const make = createMaker(module);
   const busy = new Set(), failed = new Map();
   let added = false, timer;
+
+  // ---- 위성사진 ----
+  let rest = 0;
+  const off = new Set();
+  async function photo(box, zoom) {
+    if (performance.now() < rest) return null;
+    for (const s of sources()) {
+      if (off.has(s.url)) continue;
+      const z = Math.min(zoom, s.max), w = photoWidth(box, z), h = Math.ceil((w * (box[3] - box[1])) / (box[2] - box[0]));
+      try { const img = await make({ photo: { box, zoom: z, url: s.url, w, h } }); onPhoto(s.name); return img; } catch { off.add(s.url); }
+    }
+    // 인터넷이 끊겼거나 서버가 쉬는 중이면 잠시 뒤에 다시 물어본다
+    off.clear();
+    rest = performance.now() + 30000;
+    return null;
+  }
+  async function dress(x, y) {
+    const img = await photo([x, y, x + 1, y + 1], 16);
+    if (!img) return;
+    await new Promise((r) => requestAnimationFrame(r));
+    if (sources().length && engine.set_chunk_image(x, y, img, true)) onAdd();
+    img.close?.();
+  }
 
   async function load(x, y) {
     const key = `${x}/${y}`;
@@ -63,8 +89,9 @@ export function createStream({ engine, module, onAdd, onIdle, onBusy }) {
       // 여러 조각이 한꺼번에 올라가 화면이 멈칫하지 않게 한 장면에 하나씩 올린다
       await new Promise((r) => requestAnimationFrame(r));
       engine.add_chunk(x, y, ...c.arrays);
-      engine.set_chunk_image(x, y, c.image);
+      engine.set_chunk_image(x, y, c.image, false);
       c.image.close?.();
+      dress(x, y);
       failed.delete(key);
       added = true;
       onAdd();
@@ -92,6 +119,6 @@ export function createStream({ engine, module, onAdd, onIdle, onBusy }) {
     onBusy(left);
     if (!left && added) { added = false; onIdle(); }
   }
-  addEventListener('online', () => { failed.clear(); update(); });
-  return { update };
+  addEventListener('online', () => { failed.clear(); rest = 0; update(); });
+  return { update, photo, reset: () => { engine.drop_chunks(); off.clear(); rest = 0; update(); } };
 }

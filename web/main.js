@@ -4,7 +4,11 @@ import { createStream } from './stream.js';
 import { createSky } from './sky.js';
 import { PLACES } from './places.js';
 import { officialBuildings, searchOfficial, setVworldKey, vworldKey } from './vworld.js';
+import { aboutKey, askAbout, forget } from './building.js';
+import { osmAround } from './osm.js';
+import { kakaoKey, loadKakao, setKakaoKey } from './kakao.js';
 import { paintGround } from './ground.js';
+import { photoWidth } from './photo.js';
 import { bindGestures } from './gestures.js';
 import { drawArc } from './suncurve.js';
 import { renderCard } from './card.js';
@@ -19,7 +23,7 @@ const today = () => { const d = new Date(Date.now() + 9 * 3600e3); return d.toIS
 
 const state = {
   lat: HOME.lat, lon: HOME.lon, radius: 600,
-  mode: 'sun', date: today(), minute: 840, heat: false,
+  mode: 'sun', date: today(), minute: 840, heat: false, photo: true,
   half: 900, labels: [], path: null, sun: [0, 0], ready: false,
 };
 let engine, sky, stream, ground, job, following, hands, playing = 0, queued = false, toastTimer;
@@ -175,8 +179,10 @@ function closeCard() {
 }
 function showCard(json) {
   if (!json) { closeCard(); return; }
-  state.pin = new Float64Array(JSON.parse(json).at);
-  renderCard($('card'), JSON.parse(json), {
+  const r = JSON.parse(json);
+  state.pin = new Float64Array(r.at);
+  state.building = r.building ? aboutKey(r.building) : null;
+  renderCard($('card'), r, {
     minute: state.minute, heat: state.heat,
     close: closeCard,
     toWinter: () => { state.date = `${state.date.slice(0, 4)}-12-22`; applyDate(); saveHash(); },
@@ -207,6 +213,17 @@ function keepVisible(pos) {
   const nx = Math.min(W - 70, Math.max(left, x)), ny = y > bottom || y < top ? (top + bottom) / 2 : y;
   if (nx !== x || ny !== y) { engine.pan((nx - x) / H, (ny - y) / H); stream.update(); }
 }
+/** 동네 지도에 머무르면 그 구역의 건물 이름을 미리 받아 둔다. 일주일 안에 받은 곳은 다시 묻지 않는다 */
+let scouting;
+function scout() {
+  clearTimeout(scouting);
+  scouting = setTimeout(() => { if (state.ready && !inSky() && navigator.onLine) osmAround([state.lat, state.lon]).catch(() => {}); }, 2500);
+}
+/** 누른 건물의 이름을 인터넷에서 찾는다. 그 사이에 다른 건물을 골랐으면 카드를 건드리지 않는다 */
+function whoIs(json) {
+  const b = json && JSON.parse(json).building;
+  if (b) askAbout(b, () => { if (state.building === aboutKey(b)) refreshCard(); });
+}
 const refreshCard = () => { if (state.ready && !$('card').hidden) showCard(engine.report()); };
 
 // ---- 무엇을 볼지 ----
@@ -228,6 +245,7 @@ async function setMode(mode, saved) {
   if (inSky()) { sky.enter(mode, saved); markDay(); }
   else {
     engine.set_sky_mode(false);
+    scout();
     await applyDate();
     engine.set_modes(true, state.heat);
   }
@@ -303,12 +321,48 @@ function assemble(lat, lon, radius, data, keep) {
   }
   const info = JSON.parse(engine.build(keep));
   Object.assign(state, { lat, lon, radius, half: info.half, stats: info.stats, ready: true });
+  scout();
   ground = paintGround(engine, info.half, 2048);
-  engine.set_ground(ground);
+  if (data.photo) { engine.set_ground(data.photo, true); data.photo.close?.(); } else { engine.set_ground(ground, false); dress(); }
   state.labels = info.labels.map((l) => ({ ...l, el: h('span', { class: l.kind }, l.name) }));
   state.labelPoints = new Float64Array(info.labels.flatMap((l) => [l.x, l.y + 8, l.z]));
   $('labels').replaceChildren(...state.labels.map((l) => l.el));
   return info;
+}
+
+// ---- 위성사진 ----
+const MAX = 2900;
+/** 정밀한 장면이 덮는 곳 전체의 위성사진 */
+function scenePhoto(lat, lon, half) {
+  const n = 2 ** 14, rad = (v) => (v * Math.PI) / 180, s = Math.sin(rad(lat)), w = Math.sqrt(1 - 0.00669437999014 * s * s);
+  // 엔진의 Frame과 같은 식으로 미터를 경위도로
+  const dLon = half / ((6378137 / w) * Math.cos(rad(lat)) * (Math.PI / 180)), dLat = half / (((6378137 * (1 - 0.00669437999014)) / w ** 3) * (Math.PI / 180));
+  const x = (v) => ((v + 180) / 360) * n, y = (v) => ((1 - Math.asinh(Math.tan(rad(v))) / Math.PI) / 2) * n;
+  const box = [x(lon - dLon), y(lat + dLat), x(lon + dLon), y(lat - dLat)];
+  let z = 18;
+  while (photoWidth(box, z) > MAX) z--;
+  return stream.photo(box, z);
+}
+const photoSources = () => (!state.photo ? [] : [
+  vworldKey() && { url: `https://api.vworld.kr/req/wmts/1.0.0/${encodeURIComponent(vworldKey())}/Satellite/{z}/{y}/{x}.jpeg`, max: 18, name: '국토교통부 V-World' },
+  { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false', max: 18, name: 'Powered by Esri: Esri, Vantor, Earthstar Geographics, GIS User Community' },
+].filter(Boolean));
+/** 그린 지면을 먼저 보여 주고 사진이 오면 갈아 끼운다 */
+async function dress() {
+  const at = [state.lat, state.lon, state.half], img = await scenePhoto(...at);
+  if (!img) return;
+  if (state.photo && at.join() === [state.lat, state.lon, state.half].join()) { engine.set_ground(img, true); redraw(); }
+  img.close?.();
+}
+function setPhoto(on) {
+  state.photo = on;
+  try { localStorage.setItem('anysky3d-photo', on ? '1' : '0'); } catch { /* 저장이 막힌 곳 */ }
+  $('photo').setAttribute('aria-pressed', on);
+  $('credit-photo').hidden = !on;
+  if (!state.ready) return;
+  stream.reset(); // 전에 못 받은 서버도 다시 물어보게 먼저 부른다
+  if (on) dress(); else engine.set_ground(ground, false);
+  redraw();
 }
 
 // ---- 이어지는 지도 ----
@@ -337,7 +391,10 @@ async function follow(lat, lon, { now = false } = {}) {
   if (following || (job && !state.ready) || !inKorea(lat, lon)) return false;
   const mine = following = new AbortController();
   try {
+    // 이미 사진이 깔린 곳을 옮길 때는 새 사진까지 기다렸다 한꺼번에 바꿔야 깜빡이지 않는다
+    const late = wait(4000).then(() => null), shot = scenePhoto(lat, lon, state.half);
     const data = await collect(lat, lon, state.radius, mine.signal);
+    data.photo = await Promise.race([shot, late]);
     // 지형을 못 받은 채로 바꾸면 땅이 갑자기 꺼진다
     if (data.flat) throw new Error('지형 없음');
     while (!now && !mine.signal.aborted && (hands.held() || performance.now() - lastMove < 250)) await wait(60);
@@ -501,9 +558,10 @@ async function savePng() {
   g.drawImage(src, 0, 0);
   const k = c.width / src.clientWidth;
   g.font = `${12 * k}px sans-serif`;
-  g.fillStyle = inSky() ? '#fff' : '#16284a';
-  if (inSky()) { g.shadowColor = '#000'; g.shadowBlur = 4 * k; }
-  g.fillText(`anySky3d ${inSky() ? sky.caption() : `${state.date} ${state.heat ? '8~16시 일조' : hhmm(state.minute)}`}  © OpenStreetMap contributors, OpenMapTiles, OpenFreeMap`, 12 * k, c.height - 12 * k);
+  const dark = inSky() || state.photo;
+  g.fillStyle = dark ? '#fff' : '#16284a';
+  if (dark) { g.shadowColor = '#000'; g.shadowBlur = 4 * k; }
+  g.fillText(`anySky3d ${inSky() ? sky.caption() : `${state.date} ${state.heat ? '8~16시 일조' : hhmm(state.minute)}`}  © OpenStreetMap contributors, OpenMapTiles, OpenFreeMap${state.photo ? $('credit-photo').textContent : ''}`, 12 * k, c.height - 12 * k);
   download(await toBlob(c), fileName('png'));
 }
 async function share() {
@@ -538,6 +596,7 @@ function bind() {
         more('');
         if (ok && !inSky()) picked = engine.select_at(u, v);
       }
+      whoIs(picked); // 카드가 '찾는 중'을 알 수 있게 먼저 부른다
       showCard(picked);
       if (picked) { keepVisible(state.pin); saveSoon(); }
       redraw();
@@ -577,6 +636,7 @@ function bind() {
     engine.set_camera(c[0], c[1] > 85 ? tilt : 90, c[2], c[3], c[4]);
     redraw(); saveHash();
   });
+  $('photo').addEventListener('click', () => setPhoto(!state.photo));
   $('radius').addEventListener('input', () => { $('radius-out').textContent = `${$('radius').value * 2} m`; });
   $('radius').addEventListener('change', () => go(state.lat, state.lon, { radius: +$('radius').value }));
   $('save-glb').addEventListener('click', () => { closeMenus(); if (state.ready) saveGlb(); });
@@ -592,6 +652,17 @@ function bind() {
   });
   document.addEventListener('pointerdown', (e) => { if (!$('top').contains(e.target)) $('results').hidden = true; });
   $('vkey').value = vworldKey();
+  $('kkey').value = kakaoKey();
+  $('kakao').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setKakaoKey($('kkey').value.trim());
+    forget();
+    if (!kakaoKey()) { $('kstate').textContent = ''; return; }
+    $('kstate').textContent = '연결하는 중입니다.';
+    try { await loadKakao(); $('kstate').textContent = '연결했습니다. 건물을 누르면 카카오맵의 이름과 시설이 나옵니다.'; } catch (err) { $('kstate').textContent = `연결하지 못했습니다. ${err.message}`; }
+    refreshCard();
+  });
+  $('kclear').addEventListener('click', () => { $('kkey').value = ''; setKakaoKey(''); forget(); $('kstate').textContent = '키를 지웠습니다.'; });
   $('vworld').addEventListener('submit', (e) => { e.preventDefault(); setVworldKey($('vkey').value.trim()); vstate(vworldKey() ? '받는 중입니다.' : ''); go(state.lat, state.lon); });
   $('vclear').addEventListener('click', () => { $('vkey').value = ''; setVworldKey(''); vstate('키를 지웠습니다.'); });
   $('search').addEventListener('submit', async (e) => {
@@ -641,7 +712,7 @@ async function start() {
     sky = createSky({ engine, state, redraw, save: saveHash, toast });
     let slow;
     stream = createStream({
-      engine, module,
+      engine, module, sources: photoSources, onPhoto: (name) => { $('credit-photo').textContent = ` · 위성사진 ${name}`; },
       onAdd: redraw,
       // 둘레 건물이 해를 가릴 수 있으니 보이는 때를 다시 잰다
       onIdle: () => { if (inSky() && state.ready && !walking.dir) { engine.settle(); sky.refresh(); redraw(); } },
@@ -653,6 +724,7 @@ async function start() {
     return;
   }
   bind();
+  try { setPhoto(localStorage.getItem('anysky3d-photo') !== '0'); } catch { setPhoto(true); }
   $('info').open = matchMedia('(min-width:761px)').matches;
   const saved = readHash();
   showMode();

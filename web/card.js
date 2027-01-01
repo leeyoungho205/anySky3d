@@ -1,4 +1,5 @@
 // 고른 건물·땅의 일조 보고서
+import { about, mapLinks } from './building.js';
 import { dir8, h, hhmm, span, svg } from './format.js';
 
 const OK = 'M5 12.5l4.5 4.5L19 7.5';
@@ -56,15 +57,32 @@ function floorHeadline(floors) {
   return floors.slice(from).every((f) => f.meets) ? `${floors[from].floor}층부터 기준을 채웁니다` : `${floors.length}개 층 가운데 ${ok.length}개 층이 기준을 채웁니다`;
 }
 
+/** 이름, 용도, 주소, 안에 든 곳 */
+function identity(b) {
+  const a = about(b), [naver, kakao] = [mapLinks(b.inside).naver, mapLinks(b.inside, a.name).kakao];
+  const out = (href, t) => h('a', { class: 'link', href, target: '_blank', rel: 'noopener' }, t);
+  const full = [a.name, a.dong].filter(Boolean).join(' '), list = a.places.slice(0, 8), rest = a.places.slice(8);
+  const item = (p) => h('li', {}, p.name, p.kind && h('small', {}, p.kind));
+  return { full, el: h('div', { class: 'who' },
+    h('dl', { class: 'facts' }, ...[['용도', a.use], ['동', a.dong], ['주소', a.address], ['층수', a.levels && `지상 ${a.levels}층`], ['세대', a.flats && `${a.flats}세대`], ['준공', a.built && `${a.built}년`]].filter((v) => v[1]).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+    list.length ? h('ul', { class: 'in', 'aria-label': '이 건물에 있는 곳' }, ...list.map(item)) : '',
+    rest.length ? h('details', {}, h('summary', {}, `${rest.length}곳 더 보기`), h('ul', { class: 'in' }, ...rest.map(item))) : '',
+    h('p', { class: 'note' }, a.wait ? '이름과 용도를 더 찾는 중입니다.' : a.failed ? '건물 이름 서버가 답하지 않습니다. 잠시 뒤에 건물을 다시 눌러 보세요.' : a.from.length ? `자료: ${a.from.join(', ')}` : '등록된 이름과 용도를 찾지 못했습니다. 아래 지도에서 확인해 보세요.'),
+    h('div', { class: 'acts' }, out(naver, '네이버 지도에서 보기'), out(kakao, '카카오맵에서 보기'))) };
+}
+
 export function renderCard(card, r, ctx) {
   const e = r.exposure, b = r.building;
   const winter = r.date[1] === 12 && (r.date[2] === 21 || r.date[2] === 22);
   const day = winter ? '동지' : `${r.date[1]}월 ${r.date[2]}일`;
-  const keep = card.scrollTop;
+  const keep = card.scrollTop, who = b && identity(b), size = b && `${Math.round(b.height)} m 건물, 약 ${b.floors}층`;
   const shown = document.activeElement?.id === 'floors-range';
   card.replaceChildren(...[
     h('button', { class: 'icon x', 'aria-label': '닫기', onclick: ctx.close }, svg('svg', { viewBox: '0 0 24 24' }, svg('path', { d: 'M6 6l12 12M18 6 6 18' }))),
-    h('h2', {}, b ? `${Math.round(b.height)} m 건물, 약 ${b.floors}층` : '땅 위의 한 지점'),
+    h('h2', {}, b ? who.full || size : '땅 위의 한 지점'),
+    who?.full && h('p', { class: 'sub' }, size),
+    who?.el,
+    b && h('h3', {}, '볕 드는 시간'),
     h('p', { class: 'sub' }, b
       ? `${dir8(b.wall)}쪽 벽 ${b.floor}층 높이에서 잰 값${b.known || b.height !== b.original ? '' : '. 높이 정보가 없어 5 m로 둔 건물입니다'}`
       : `해발 약 ${Math.round(r.elev)} m. 지면 0.5 m 위에서 잰 값`),

@@ -50,6 +50,10 @@ uniform sampler2D uGround, uHeat;
 uniform sampler2DShadow uShadow;
 uniform float uDay, uHalf, uRadius, uSelected, uShadowPx, uNear, uReach; uniform vec2 uFocus;
 uniform bool uShowShadow, uShowHeat, uSkyMode;
+// 위성사진이 덮는 곳(북서 모서리, 1/크기). uPhoto: 벽 색을 고를 밉 단계, 사진이 없으면 음수
+uniform vec4 uRect; uniform float uPhoto;
+// 사진에 이미 찍힌 그늘을 밝혀, 앱이 그리는 그림자와 헷갈리지 않게 한다. 색조는 그대로 둔다
+vec3 lift(vec3 c){ return c * pow(max(dot(c, vec3(0.3, 0.59, 0.11)), 0.008) / 0.4, -0.42); }
 out vec4 outColor;
 
 float hash(float n){ return fract(sin(n * 12.9898) * 43758.5453); }
@@ -72,10 +76,20 @@ void main(){
   float out01 = !uShowHeat ? 0.0 : uNear >= 0.0 ? 1.0 : smoothstep(uRadius, uRadius + 6.0, max(abs(vPos.x), abs(vPos.z)));
   vec3 base;
   if (vId < -1.5) base = lin(vec3(0.62, 0.60, 0.56));
-  else if (vId < -0.5) base = lin(texture(uGround, vUv).rgb);
+  else if (vId < -0.5) { base = lin(texture(uGround, vUv).rgb); if (uPhoto >= 0.0) base = lift(base); }
   else {
     float r = hash(vSeed * 127.0);
     base = lin(mix(vec3(0.93, 0.92, 0.90), vec3(0.83, 0.84, 0.85), r));
+    if (uPhoto >= 0.0) {
+      // 지붕은 사진 그대로, 벽은 바로 위 지붕 둘레를 뭉갠 색. 그늘진 지붕이라도 벽이 검어지지 않게 밝기를 당긴다
+      vec2 at = (vPos.xz - n.xz * 4.0 - uRect.xy) * uRect.zw;
+      if (wall) {
+        vec3 p = lin(textureLod(uGround, at, uPhoto).rgb);
+        float y = max(dot(p, vec3(0.3, 0.59, 0.11)), 0.004);
+        // 유리와 옥상 방수칠의 초록이 벽 전체로 번지지 않게 채도를 절반쯤 덜어 낸다
+        base = mix(base, mix(vec3(y), p, 0.55) * (mix(y, 0.5, 0.7) / y), 0.7);
+      } else base = lift(lin(texture(uGround, at).rgb));
+    }
     if (wall) {
       // 층마다 창 띠. 멀어지면 평균색으로 바꿔 어른거림을 막는다
       float f = vUv.y / 3.3;

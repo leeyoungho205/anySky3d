@@ -154,8 +154,9 @@ impl Engine {
         self.scene.as_ref().map_or(vec![], |s| ground_points(&s.ground))
     }
 
-    pub fn set_ground(&mut self, canvas: &web_sys::HtmlCanvasElement) {
-        self.r.set_ground(canvas);
+    /// photo: 위성사진이면 true. 지붕과 벽도 그 색으로 칠한다
+    pub fn set_ground(&mut self, img: &JsValue, photo: bool) {
+        self.r.set_ground(img, photo);
     }
 
     // ---- 태양 ----
@@ -231,7 +232,12 @@ impl Engine {
             out["at"] = json!([p[0], y, p[1]]);
             out["exposure"] = json!(s.exposure([p[0], y, p[1]], n, &samples));
             out["floors"] = json!(s.floors(id, [p[0], y, p[1]], n, &samples));
+            // 이름을 찾을 때 쓰는 자리: 건물 안쪽 점과 남서·북동 모서리
+            let ll = |p: [f64; 2]| s.frame.to_lonlat(p[0], p[1]);
+            let (inside, sw, ne) = (ll(b.inside()), ll([b.bbox[0], b.bbox[3]]), ll([b.bbox[2], b.bbox[1]]));
             out["building"] = json!({
+                "info": b.info, "spots": s.spots_in(id),
+                "inside": [inside[1], inside[0]], "box": [sw[1], sw[0], ne[1], ne[0]],
                 "height": b.height(), "original": b.original_height, "known": b.height_known,
                 "area": b.area, "floors": (b.height() / FLOOR_HEIGHT).round().max(1.0),
                 "wall": (n[0].atan2(-n[2]).to_degrees()).rem_euclid(360.0),

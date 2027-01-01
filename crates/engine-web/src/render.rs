@@ -25,6 +25,15 @@ struct Shadow {
     half: f64,
 }
 
+/// 지면 그림의 상태
+#[derive(Clone, Copy, Default)]
+pub struct Paint {
+    /// 위성사진인가
+    pub photo: bool,
+    /// 한 변의 픽셀 수
+    pub px: f32,
+}
+
 /// 둘레 지도 조각 하나
 pub struct ChunkGpu {
     pub terrain: GpuMesh,
@@ -32,6 +41,9 @@ pub struct ChunkGpu {
     pub ground: glow::Texture,
     /// 지면 그림이 들어왔는가
     pub ready: bool,
+    pub paint: Paint,
+    /// 지면 그림이 덮는 곳 (조각 좌표): 북서쪽 모서리와 크기(m)
+    pub rect: [f64; 4],
 }
 
 /// 이번에 그릴 조각과 그 위치
@@ -54,6 +66,7 @@ pub struct Renderer {
     terrain: Option<GpuMesh>,
     buildings: Option<GpuMesh>,
     white: glow::Texture,
+    paint: Paint,
 }
 
 pub struct View<'a> {
@@ -158,6 +171,7 @@ impl Renderer {
                 terrain: None,
                 buildings: None,
                 white,
+                paint: Paint::default(),
             })
         }
     }
@@ -222,13 +236,15 @@ impl Renderer {
         self.wide_shadow.dirty = true;
     }
 
-    pub fn make_chunk(&mut self, terrain: (&[u8], &[u32]), buildings: (&[u8], &[u32])) -> Res<ChunkGpu> {
+    pub fn make_chunk(&mut self, terrain: (&[u8], &[u32]), buildings: (&[u8], &[u32]), rect: [f64; 4]) -> Res<ChunkGpu> {
         self.wide_shadow.dirty = true;
         Ok(ChunkGpu {
             terrain: self.upload_raw(terrain.0, terrain.1)?,
             buildings: self.upload_raw(buildings.0, buildings.1)?,
             ground: unsafe { texture(&self.gl, glow::LINEAR_MIPMAP_LINEAR)? },
             ready: false,
+            paint: Paint::default(),
+            rect,
         })
     }
     pub fn free_chunk(&mut self, c: ChunkGpu) {
@@ -237,17 +253,24 @@ impl Renderer {
         unsafe { self.gl.delete_texture(c.ground) };
         self.wide_shadow.dirty = true;
     }
-    pub fn set_chunk_bitmap(&self, c: &ChunkGpu, img: &web_sys::ImageBitmap) {
+    /// 캔버스나 ImageBitmap을 지면 그림으로 올린다
+    pub fn fill(&self, tex: glow::Texture, img: &wasm_bindgen::JsValue, photo: bool) -> Paint {
+        use wasm_bindgen::JsCast;
         let gl = &self.gl;
+        if let Some(c) = img.dyn_ref::<web_sys::HtmlCanvasElement>() {
+            self.fill_canvas(tex, c);
+            return Paint { photo, px: c.width() as f32 };
+        }
+        let Some(b) = img.dyn_ref::<web_sys::ImageBitmap>() else { return Paint::default() };
         unsafe {
-            gl.bind_texture(glow::TEXTURE_2D, Some(c.ground));
-            gl.tex_image_2d_with_image_bitmap(glow::TEXTURE_2D, 0, glow::RGBA as i32, glow::RGBA, glow::UNSIGNED_BYTE, img);
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.tex_image_2d_with_image_bitmap(glow::TEXTURE_2D, 0, glow::RGBA as i32, glow::RGBA, glow::UNSIGNED_BYTE, b);
             gl.generate_mipmap(glow::TEXTURE_2D);
         }
+        Paint { photo, px: b.width() as f32 }
     }
-
-    pub fn set_ground(&self, canvas: &web_sys::HtmlCanvasElement) {
-        self.fill_canvas(self.ground, canvas);
+    pub fn set_ground(&mut self, img: &wasm_bindgen::JsValue, photo: bool) {
+        self.paint = self.fill(self.ground, img, photo);
     }
     pub fn fill_canvas(&self, tex: glow::Texture, canvas: &web_sys::HtmlCanvasElement) {
         let gl = &self.gl;
@@ -374,6 +397,12 @@ impl Renderer {
                 gl.bind_texture(glow::TEXTURE_2D, Some(s.tex));
                 gl.active_texture(glow::TEXTURE0);
             };
+            // 지붕과 벽이 위성사진의 어디를 볼지: 그림이 덮는 곳과 벽 색을 고르게 펴는 밉 단계
+            let paint = |p: Paint, rect: [f64; 4]| {
+                gl.uniform_4_f32(u("uRect").as_ref(), rect[0] as f32, rect[1] as f32, (1.0 / rect[2]) as f32, (1.0 / rect[3]) as f32);
+                gl.uniform_1_f32(u("uPhoto").as_ref(), if p.photo { (9.0 * p.px as f64 / rect[2]).log2().max(0.0) as f32 } else { -1.0 });
+            };
+            paint(self.paint, [-v.half, -v.half, v.half * 2.0, v.half * 2.0]);
             cast(&self.near_shadow);
             self.draw();
             if v.chunks.is_empty() {
@@ -386,6 +415,8 @@ impl Renderer {
             for d in v.chunks.iter().filter(|d| in_view(&vp64, d.center, d.r)) {
                 gl.uniform_2_f32(off.as_ref(), d.off[0] as f32, d.off[1] as f32);
                 gl.bind_texture(glow::TEXTURE_2D, Some(d.gpu.ground));
+                let r = d.gpu.rect;
+                paint(d.gpu.paint, [r[0] + d.off[0], r[1] + d.off[1], r[2], r[3]]);
                 self.draw_mesh(&d.gpu.terrain);
                 self.draw_mesh(&d.gpu.buildings);
             }

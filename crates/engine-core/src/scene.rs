@@ -34,6 +34,27 @@ pub struct Building {
     pub inner: bool,
     pub area: f64,
     pub bbox: [f64; 4],
+    /// 건축물대장에 적힌 이름과 용도. V-World를 연결했을 때만 있다
+    pub info: Option<Ledger>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Ledger {
+    pub name: String,
+    pub dong: String,
+    /// 용도 이름 또는 다섯 자리 용도 코드
+    pub usage: String,
+}
+
+/// 지도 자료에 적힌 가게·시설·번지 하나
+#[derive(Clone, Debug, Serialize)]
+pub struct Spot {
+    pub name: String,
+    /// OpenMapTiles의 분류. 번지는 "number"
+    pub class: String,
+    pub sub: String,
+    #[serde(skip)]
+    pub at: [f64; 2],
 }
 
 impl Building {
@@ -42,6 +63,13 @@ impl Building {
     }
     pub fn center(&self) -> [f64; 2] {
         [(self.bbox[0] + self.bbox[2]) / 2.0, (self.bbox[1] + self.bbox[3]) / 2.0]
+    }
+    /// 확실히 건물 안쪽인 점: 가장 넓은 지붕 삼각형의 한가운데
+    pub fn inside(&self) -> [f64; 2] {
+        let flat: Vec<[f64; 2]> = self.rings.iter().flatten().copied().collect();
+        let tri = |t: &[u32]| [flat[t[0] as usize], flat[t[1] as usize], flat[t[2] as usize]];
+        let best = self.roof.chunks_exact(3).map(tri).max_by(|a, b| signed_area(a).abs().total_cmp(&signed_area(b).abs()));
+        best.map_or(self.center(), |t| [(t[0][0] + t[1][0] + t[2][0]) / 3.0, (t[0][1] + t[1][1] + t[2][1]) / 3.0])
     }
     /// 땅 위 위치로 정해지는 번호(0~127). 장면을 다시 만들어도 같은 건물은 같은 색이 된다.
     pub fn seed(&self, frame: &Frame) -> i8 {
@@ -88,6 +116,7 @@ pub struct Scene {
     pub index: GridIndex,
     pub ground: Vec<GroundShape>,
     pub labels: Vec<Label>,
+    pub spots: Vec<Spot>,
     /// 가장 높은 지점(해발 m). 광선이 이보다 높아지면 더 볼 필요가 없다.
     top: f64,
 }
@@ -98,7 +127,7 @@ pub struct SceneBuilder {
     vector: Vec<(u32, u32, Vec<Layer>)>,
     dem: HashMap<(u32, u32), DemTile>,
     /// (경위도 고리들, 높이). 있으면 타일의 건물 대신 쓴다
-    official: Vec<(Vec<Vec<[f64; 2]>>, f64)>,
+    official: Vec<(Vec<Vec<[f64; 2]>>, f64, Ledger)>,
 }
 
 impl SceneBuilder {
@@ -115,7 +144,7 @@ impl SceneBuilder {
         tiles_covering(&self.frame, self.half(), DEM_ZOOM)
     }
     pub fn add_vector(&mut self, x: u32, y: u32, bytes: &[u8]) -> Result<(), String> {
-        self.vector.push((x, y, mvt::decode(bytes, LAYERS)?));
+        self.vector.push((x, y, mvt::decode(bytes, &[LAYERS, &["housenumber"]].concat())?));
         Ok(())
     }
     pub fn add_dem(&mut self, x: u32, y: u32, png: &[u8]) -> Result<(), String> {
@@ -146,10 +175,16 @@ impl SceneBuilder {
             };
             let p = &f.properties;
             let h = num(p, "height").or_else(|| num(p, "grnd_flr").map(|n| n * crate::FLOOR_HEIGHT)).unwrap_or(DEFAULT_HEIGHT);
+            let text = |k: &str| match p.get(k) {
+                Some(serde_json::Value::String(s)) => s.trim().to_string(),
+                Some(serde_json::Value::Number(n)) => n.to_string(),
+                _ => String::new(),
+            };
+            let info = Ledger { name: text("bld_nm"), dong: text("dong_nm"), usage: text("usability") };
             for poly in polys {
                 let rings: Vec<Vec<[f64; 2]>> = poly.iter().map(|r| r.iter().filter(|p| p.len() > 1).map(|p| [p[0], p[1]]).collect()).collect();
                 if rings.first().is_some_and(|r| r.len() > 2) {
-                    self.official.push((rings, h));
+                    self.official.push((rings, h, info.clone()));
                 }
             }
         }
@@ -170,10 +205,14 @@ impl SceneBuilder {
 
         let mut buildings = Vec::new();
         let mut ground = Vec::new();
+        let mut spots = Vec::new();
         let mut labels: Vec<(i32, Label)> = Vec::new();
-        for (rings, h) in &self.official {
+        for (rings, h, info) in &self.official {
             let rings = rings.iter().map(|r| r.iter().map(|p| self.frame.to_local(p[0], p[1])).collect()).collect();
-            buildings.extend(make_building(rings, *h, 0.0, &terrain, self.radius, half));
+            buildings.extend(make_building(rings, *h, 0.0, &terrain, self.radius, half).map(|mut b| {
+                b.info = Some(info.clone());
+                b
+            }));
         }
         for (tx, ty, layers) in &self.vector {
             let local = tile_to_local(&self.frame, *tx, *ty);
@@ -184,6 +223,16 @@ impl SceneBuilder {
                 let q = local(p, extent);
                 [((q[0] + half) / (2.0 * half)) as f32, ((q[1] + half) / (2.0 * half)) as f32]
             }));
+            for l in layers.iter().filter(|l| matches!(l.name.as_str(), "poi" | "housenumber")) {
+                for f in l.features.iter().filter(|f| f.kind == GeomType::Point) {
+                    let number = l.name == "housenumber";
+                    let class = if number { "number" } else { l.str(f, "class").unwrap_or("") };
+                    let name = if number { l.str(f, "housenumber") } else { l.str(f, "name:ko").or_else(|| l.str(f, "name")) };
+                    let (Some(name), false) = (name, class == "bus") else { continue };
+                    let at = local(f.parts[0][0], l.extent);
+                    spots.push(Spot { name: name.to_string(), class: class.to_string(), sub: l.str(f, "subclass").unwrap_or("").to_string(), at });
+                }
+            }
             for l in layers.iter().filter(|l| matches!(l.name.as_str(), "poi" | "place")) {
                 for f in l.features.iter().filter(|f| f.kind == GeomType::Point) {
                     let class = l.str(f, "class").unwrap_or("");
@@ -227,6 +276,7 @@ impl SceneBuilder {
         scene.has_terrain = has_terrain;
         scene.ground = ground;
         scene.labels = labels;
+        scene.spots = spots;
         scene
     }
 }
@@ -274,7 +324,7 @@ pub(crate) fn read_osm_buildings(frame: &Frame, tx: u32, ty: u32, layers: &[Laye
 /// 지면 그림에 칠할 도형. to_unit은 (타일 안 좌표, extent)를 그림 좌표(0~1)로 바꾼다.
 pub(crate) fn read_ground(layers: &[Layer], to_unit: impl Fn([f64; 2], f64) -> [f32; 2]) -> Vec<GroundShape> {
     let mut out = Vec::new();
-    for l in layers.iter().filter(|l| !matches!(l.name.as_str(), "building" | "poi" | "place")) {
+    for l in layers.iter().filter(|l| !matches!(l.name.as_str(), "building" | "poi" | "place" | "housenumber")) {
         for f in &l.features {
             if let Some(code) = ground_code(l, f) {
                 let parts = f.parts.iter().map(|r| r.iter().map(|p| to_unit(*p, l.extent)).collect()).collect();
@@ -366,6 +416,7 @@ pub fn make_building(
         inner: reach <= radius,
         area,
         bbox,
+        info: None,
     })
 }
 
@@ -422,6 +473,7 @@ impl Scene {
             buildings,
             ground: vec![],
             labels: vec![],
+            spots: vec![],
             top: 0.0,
         };
         s.update_top();
@@ -438,6 +490,17 @@ impl Scene {
             m.add_building(i as f32, b.seed(&self.frame), b);
         }
         m
+    }
+
+    /// 건물 안에 든 가게·시설·번지. 벽에 걸쳐 찍힌 것도 1.5 m까지는 그 건물로 본다
+    pub fn spots_in(&self, id: usize) -> Vec<&Spot> {
+        let b = &self.buildings[id];
+        let near = |p: [f64; 2]| {
+            let e = 1.5;
+            p[0] > b.bbox[0] - e && p[0] < b.bbox[2] + e && p[1] > b.bbox[1] - e && p[1] < b.bbox[3] + e
+                && [[0.0, 0.0], [e, 0.0], [-e, 0.0], [0.0, e], [0.0, -e]].iter().any(|d| point_in_rings([p[0] + d[0], p[1] + d[1]], &b.rings))
+        };
+        self.spots.iter().filter(|s| near(s.at)).collect()
     }
 
     pub fn stats(&self) -> Stats {

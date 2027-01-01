@@ -3,7 +3,7 @@
 use crate::render::{ChunkDraw, ChunkGpu};
 use crate::{err, Engine};
 use engine_core::chunk::{self, Chunk};
-use engine_core::geo::{lonlat_to_tile, point_in_rings, Frame};
+use engine_core::geo::{lonlat_to_tile, tile_to_lonlat, point_in_rings, Frame};
 use engine_core::scene::VECTOR_ZOOM;
 use engine_core::terrain::DemTile;
 use std::collections::HashMap;
@@ -186,7 +186,13 @@ impl Engine {
         if let Some(c) = self.c.map.remove(&(x, y)) {
             self.r.free_chunk(c.gpu);
         }
-        let gpu = self.r.make_chunk((tv, ti), (bv, bi)).map_err(err)?;
+        let frame = chunk::chunk_frame(x, y);
+        let at = |i: u32, j: u32| {
+            let ll = tile_to_lonlat((x + i) as f64, (y + j) as f64, VECTOR_ZOOM);
+            frame.to_local(ll[0], ll[1])
+        };
+        let (nw, se) = (at(0, 0), at(1, 1));
+        let gpu = self.r.make_chunk((tv, ti), (bv, bi), [nw[0], nw[1], se[0] - nw[0], se[1] - nw[1]]).map_err(err)?;
         let low = heights.iter().copied().fold(f32::MAX, f32::min) as f64 - 25.0;
         let mut high = heights.iter().copied().fold(0.0, f32::max) as f64;
         let mut i = 0;
@@ -194,18 +200,21 @@ impl Engine {
             high = high.max(roofs[i] as f64);
             i += 2 + roofs[i + 1] as usize * 2;
         }
-        self.c.map.insert((x, y), Held { frame: chunk::chunk_frame(x, y), gpu, heights, roofs, low, high: high + 10.0 });
+        self.c.map.insert((x, y), Held { frame, gpu, heights, roofs, low, high: high + 10.0 });
         Ok(())
     }
-    pub fn set_chunk_image(&mut self, x: u32, y: u32, img: &JsValue) -> Result<(), JsError> {
-        let c = self.c.map.get_mut(&(x, y)).ok_or_else(|| err("없는 조각"))?;
-        if let Some(b) = img.dyn_ref::<web_sys::ImageBitmap>() {
-            self.r.set_chunk_bitmap(&c.gpu, b);
-        } else if let Some(k) = img.dyn_ref::<web_sys::HtmlCanvasElement>() {
-            self.r.fill_canvas(c.gpu.ground, k);
-        }
+    /// 위성사진이 늦게 오면 그 사이에 버려진 조각일 수 있다. 그때는 false
+    pub fn set_chunk_image(&mut self, x: u32, y: u32, img: &JsValue, photo: bool) -> bool {
+        let Some(c) = self.c.map.get_mut(&(x, y)) else { return false };
+        c.gpu.paint = self.r.fill(c.gpu.ground, img, photo);
         c.gpu.ready = true;
-        Ok(())
+        true
+    }
+    /// 둘레 조각을 모두 버린다 (지면 그림을 바꿀 때)
+    pub fn drop_chunks(&mut self) {
+        for (_, c) in std::mem::take(&mut self.c.map) {
+            self.r.free_chunk(c.gpu);
+        }
     }
     /// 들고 있는 조각 수
     pub fn chunk_count(&self) -> usize {

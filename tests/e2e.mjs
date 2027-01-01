@@ -406,7 +406,7 @@ const tests = {
     await p.route(/api\.vworld\.kr/, (r) => {
       const u = new URL(r.request().url()), cb = u.searchParams.get('callback'); asked.push(u);
       const [x, y, d] = [126.9255, 37.5235, 0.0003], ring = [[x - d, y - d], [x + d, y - d], [x + d, y + d], [x - d, y + d], [x - d, y - d]];
-      const features = [{ type: 'Feature', geometry: { type: 'MultiPolygon', coordinates: [[ring]] }, properties: { height: '66', grnd_flr: '20', bld_nm: '시험' } }];
+      const features = [{ type: 'Feature', geometry: { type: 'MultiPolygon', coordinates: [[ring]] }, properties: { height: '66', grnd_flr: '20', bld_nm: '시험아파트', dong_nm: '101', usability: '02001' } }];
       return r.fulfill({ contentType: 'application/javascript', body: `${cb}(${JSON.stringify({ response: { status: 'OK', page: { total: '1' }, result: { featureCollection: { features } } } })})` });
     });
     await p.click('summary[aria-label="공공데이터 연결"]');
@@ -416,10 +416,93 @@ const tests = {
     assert.ok(!p.url().includes('TEST-KEY'), '공유 주소에 키가 들어가면 안 된다');
     await p.keyboard.press('Escape'); await p.mouse.click(640, 400);
     await p.waitForSelector('#card h2');
-    assert.match(await text(p, '#card h2'), /^66 m 건물/);
+    assert.equal(await text(p, '#card h2'), '시험아파트 101동');
+    assert.match(await text(p, '#card .sub'), /^66 m 건물/);
+    assert.match(await text(p, '.who'), /용도아파트동101동/);
+    const links = await p.$$eval('.who a', (l) => l.map((a) => decodeURIComponent(a.href)));
+    assert.match(links[0], /^https:\/\/map\.naver\.com\/p\/search\/37\.523\d+,126\.925\d+$/);
+    assert.match(links[1], /^https:\/\/map\.kakao\.com\/link\/map\/시험아파트,37\.523\d+,126\.925\d+$/);
     await p.click('text=옥상에서 하늘 보기');
     assert.match(p.url(), /v=sun/);
     assert.match(await text(p, '#info summary'), /^해돋이 07:4\d/);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '위성사진 색을 입히고, 끄면 그린 지도로 돌아가고, 못 받으면 그대로 둔다'() {
+    const p = await open(near);
+    const plain = await p.screenshot({ clip: CLIP });
+    assert.equal(await text(p, '#credit-photo'), '', '받지 못했으면 출처도 적지 않는다');
+    // 갈색 한 장
+    const brown = await p.evaluate(async () => { const c = new OffscreenCanvas(256, 256), g = c.getContext('2d'); g.fillStyle = '#a03c1e'; g.fillRect(0, 0, 256, 256); const b = new Uint8Array(await (await c.convertToBlob()).arrayBuffer()); return btoa(String.fromCharCode(...b)); });
+    const asked = [];
+    await p.route(/arcgisonline/, (r) => { asked.push(r.request().url()); return r.fulfill({ contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: Buffer.from(brown, 'base64') }); });
+    await p.click('#photo'); await p.click('#photo');
+    await p.waitForFunction(() => /Powered by Esri/.test(document.querySelector('#credit-photo').textContent));
+    await p.waitForTimeout(2500);
+    const photo = await p.screenshot({ clip: CLIP });
+    assert.ok(await differ(p, plain, photo) > 0.4, '사진 색으로 바뀌어야 한다');
+    assert.ok(asked.length < 260, `사진 조각이 너무 많다: ${asked.length}`);
+    await p.click('#photo'); await p.waitForTimeout(1500);
+    assert.ok(await differ(p, plain, await p.screenshot({ clip: CLIP })) < 0.05, '끄면 처음 그림으로 돌아와야 한다');
+    assert.equal(await p.getAttribute('#photo', 'aria-pressed'), 'false');
+    await p.reload(); await ready(p);
+    assert.equal(await p.getAttribute('#photo', 'aria-pressed'), 'false', '고른 것을 기억한다');
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '건물을 누르면 이름과 동과 용도가 나오고, 같은 구역은 한 번만 묻는다'() {
+    const p = await open(near), cells = [];
+    await p.route(/overpass/, (r) => {
+      const q = new URL(r.request().url()).searchParams.get('data'), b = q.match(/\(([\d.,]+)\)/)[1].split(',').map(Number), elements = [];
+      cells.push(b.join());
+      for (let y = b[0]; y < b[2]; y += 0.0001) for (let x = b[1]; x < b[3]; x += 0.0001) elements.push({ type: 'way', center: { lat: y, lon: x }, tags: { building: 'apartments', name: '101', 'building:levels': '15', 'building:flats': '60', start_date: '1999-05' } });
+      const g = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]], [b[0], b[1]]].map(([lat, lon]) => ({ lat, lon }));
+      elements.push({ type: 'relation', tags: { landuse: 'residential', name: '시험단지' }, members: [{ role: 'outer', geometry: g.slice(0, 3) }, { role: 'outer', geometry: g.slice(2) }] });
+      return r.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: { elements } });
+    });
+    let seen = 0;
+    for (const [x, y] of [[640, 300], [760, 330], [520, 330], [860, 260], [460, 240]]) {
+      await p.mouse.click(x, y); await p.waitForSelector('#card h2');
+      if (/^땅/.test(await text(p, '#card h2'))) continue;
+      await p.waitForFunction(() => /자료:/.test(document.querySelector('.who').textContent));
+      assert.match(await text(p, '#card h2'), / 101동$/);
+      assert.match(await text(p, '.who dl'), /용도아파트.*동101동.*층수지상 15층.*세대60세대.*준공1999년/);
+      seen++;
+    }
+    assert.ok(seen >= 2, `누른 건물이 ${seen}채뿐`);
+    assert.equal(new Set(cells).size, cells.length, '같은 구역을 두 번 물었다');
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '이름 서버가 죽어도 되풀이해 묻지 않고, 지도 타일의 이름은 보여 준다'() {
+    const p = await open(near);
+    let n = 0;
+    await p.route(/overpass/, (r) => { n++; return r.fulfill({ status: 504, body: '' }); });
+    for (const [x, y] of [[640, 300], [760, 330], [520, 330]]) { await p.mouse.click(x, y); await p.waitForSelector('#card h2'); if (!/^땅/.test(await text(p, '#card h2'))) break; }
+    await p.waitForTimeout(3500);
+    assert.ok(n >= 1 && n <= 4, `${n}번 물었다`);
+    assert.match(await text(p, '.who'), /더 찾는 중/);
+    await p.waitForFunction(() => /답하지 않습니다/.test(document.querySelector('.who').textContent));
+    assert.ok(n <= 8, `${n}번 물었다`);
+    assert.equal(await p.$$eval('.who a', (l) => l.length), 2);
+    return p;
+  },
+  async '카카오 키를 넣으면 카카오맵의 이름과 시설이 나온다 (흉내 낸 SDK)'() {
+    const p = await open(near);
+    await p.route(/dapi\.kakao\.com/, (r) => {
+      assert.equal(new URL(r.request().url()).searchParams.get('appkey'), 'KAKAO-TEST');
+      return r.fulfill({ contentType: 'application/javascript', body: `window.kakao={maps:{load:f=>f(),LatLng:class{},services:{Status:{OK:'OK'},SortBy:{DISTANCE:'d'},
+        Geocoder:class{coord2Address(x,y,f){f([{road_address:{building_name:'시험아파트',address_name:'서울 시험로 1'}}],'OK')}},
+        Places:class{categorySearch(c,f){c==='CE7'?f([{place_name:'시험카페',category_group_name:'카페',distance:'3'}],'OK'):f([],'ZERO_RESULT')} keywordSearch(q,f){f([{place_name:'시험아파트 105동',category_name:'부동산 > 주거시설 > 아파트'}],'OK')}}}}}` });
+    });
+    await p.click('summary[aria-label="공공데이터 연결"]');
+    await p.fill('#kkey', 'KAKAO-TEST'); await p.press('#kkey', 'Enter');
+    await p.waitForFunction(() => /연결했습니다/.test(document.querySelector('#kstate').textContent));
+    await p.keyboard.press('Escape');
+    for (const [x, y] of [[640, 300], [760, 330], [520, 330]]) { await p.mouse.click(x, y); await p.waitForSelector('#card h2'); if (!/^땅/.test(await text(p, '#card h2'))) break; }
+    await p.waitForFunction(() => document.querySelector('#card h2').textContent === '시험아파트 105동');
+    assert.match(await text(p, '.who'), /용도아파트.*주소서울 시험로 1.*시험카페카페/);
+    assert.ok(!p.url().includes('KAKAO-TEST'), '공유 주소에 키가 들어가면 안 된다');
     assert.deepEqual(p.errors, []);
     return p;
   },
