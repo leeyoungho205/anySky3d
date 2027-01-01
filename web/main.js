@@ -529,7 +529,7 @@ function bind() {
       closeMenus();
       if (!state.ready) return;
       const hit = engine.ground_hit(u, v);
-      if (inSky()) { if (hit.length && hit[4] < 800) glide(...hit); return; }
+      if (inSky()) { if (!hit.length) sky.tap(u, v); else if (hit[4] < 800) glide(...hit); return; }
       let picked = engine.select_at(u, v);
       // 정밀한 장면 밖을 눌렀으면 그곳부터 정밀하게 세운다
       if (!picked && hit.length && Math.max(Math.abs(hit[2]), Math.abs(hit[3])) > state.half) {
@@ -569,7 +569,7 @@ function bind() {
   $('mode-shadow').addEventListener('click', () => setHeat(false));
   $('mode-heat').addEventListener('click', () => setHeat(true));
   for (const b of document.querySelectorAll('[data-go]')) b.addEventListener('click', () => { if (b.dataset.go !== state.mode) setMode(b.dataset.go); });
-  $('north').addEventListener('click', () => { if (inSky()) { const l = engine.look(); engine.set_look(0, l[1], l[2]); sky.looked(); redraw(); saveHash(); return; } const c = engine.camera(); engine.set_camera(0, c[1], c[2], c[3], c[4]); redraw(); saveHash(); });
+  $('north').addEventListener('click', () => { if (inSky()) { sky.north(); sky.looked(); redraw(); saveHash(); return; } const c = engine.camera(); engine.set_camera(0, c[1], c[2], c[3], c[4]); redraw(); saveHash(); });
   let tilt = 42;
   $('flat').addEventListener('click', () => {
     const c = engine.camera();
@@ -623,6 +623,7 @@ function bind() {
 
 /** 아직 걸어 본 적이 없으면 걷는 법을 알린다 */
 function hint() {
+  if (state.mode === 'star') return; // 별 화면은 별을 누르는 법을 먼저 알린다
   try { if (localStorage.getItem('anysky3d-walked')) return; } catch { return; }
   toast('땅을 누르면 그곳으로 가고, ∧ 단추를 누르고 있으면 바라보는 쪽으로 걸어갑니다.');
 }

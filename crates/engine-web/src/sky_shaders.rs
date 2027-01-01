@@ -108,7 +108,7 @@ void main(){
 /// 별 궤적: 별마다 띠 하나. 지금 자리에서 시간을 거슬러 간다.
 pub const TRAIL_VS: &str = r#"
 layout(location=0) in vec3 aDir; layout(location=1) in vec2 aMag;
-uniform mat3 uPre, uEq; uniform mat4 uVP; uniform float uLimit, uPx, uTrail; uniform vec2 uView; uniform int uSeg;
+uniform mat3 uPre, uEq; uniform mat4 uVP; uniform float uLimit, uPx, uTrail, uDim; uniform vec2 uView; uniform int uSeg;
 out vec3 vC; out float vA; out float vE; out float vY;
 vec4 at(float t){
   float a = uTrail * t, c = cos(a), s = sin(a);
@@ -126,7 +126,7 @@ void main(){
   vec2 n = normalize(vec2(-dir.y, dir.x) + 1e-9);
   float bv = aMag.y;
   vC = bv < 0.4 ? mix(vec3(0.60, 0.75, 1.0), vec3(1.0), clamp((bv + 0.3) / 0.7, 0.0, 1.0)) : mix(vec3(1.0), vec3(1.0, 0.62, 0.35), clamp((bv - 0.4) / 1.2, 0.0, 1.0));
-  vA = clamp(k * 0.22 + 0.10, 0.0, 0.85) * mix(1.0, 0.45, t);
+  vA = clamp(k * 0.22 + 0.10, 0.0, 0.85) * mix(1.0, 0.45, t) * uDim;
   vE = side;
   p.xy += n * side * w / uView * p.w;
   gl_Position = (k > 0.0 && p.w > 0.02 && q.w > 0.02) ? vec4(p.xy, 0.0, p.w) : vec4(2.0, 2.0, 2.0, 1.0);
@@ -135,6 +135,34 @@ void main(){
 pub const TRAIL_FS: &str = r#"
 in vec3 vC; in float vA; in float vE; in float vY; out vec4 o;
 void main(){ o = vec4(vC * vA * (1.0 - vE * vE) * smoothstep(-0.004, 0.01, vY), 1.0); }"#;
+
+/// 빛가루: 밝은 별이 지나간 자리에 일정한 간격으로 남는 알갱이. 한 바퀴를 1200칸으로 나눈 자리에 놓여서
+/// 시간을 앞뒤로 움직여도 같은 자리의 알갱이는 같은 모습이다.
+pub const DUST_VS: &str = r#"
+layout(location=0) in vec3 aDir; layout(location=1) in vec2 aMag;
+uniform mat3 uPre, uEq; uniform mat4 uVP; uniform float uLimit, uPx, uTrail, uGrid, uClock; uniform vec2 uView;
+out vec3 vC; out float vA;
+const float STEP = 6.2831853 / 1200.0;
+float rnd(float a, float b){ return fract(sin(a * 12.9898 + b * 78.233) * 43758.5453); }
+void main(){
+  float cell = floor(uGrid) - float(gl_VertexID), star = float(gl_InstanceID) * 0.37 + 1.0;
+  cell += cell < 0.0 ? 1200.0 : 0.0;
+  float a = (float(gl_VertexID) + fract(uGrid)) * STEP, r1 = rnd(cell, star), r2 = rnd(star, cell + 3.0), r3 = rnd(cell + 7.0, star);
+  // 알갱이마다 수명이 달라 머리 쪽은 빽빽하고 꼬리로 갈수록 성기다
+  float age = a / (uTrail * (0.12 + 0.88 * r1 * r1)), k = uLimit - aMag.x;
+  float c = cos(a), s = sin(a);
+  vec3 p = uPre * aDir, d = bend(uEq * vec3(c * p.x - s * p.y, s * p.x + c * p.y, p.z));
+  vec4 q = uVP * vec4(d, 0.0);
+  float spread = (0.8 + 11.0 * min(age, 1.0)) * r2, t = r3 * 6.2831853 + uClock * (r1 - 0.5);
+  q.xy += vec2(cos(t), sin(t)) * spread * uPx / uView * q.w;
+  float bright = clamp(k * 0.24 + 0.2, 0.0, 1.0);
+  float twinkle = 0.72 + 0.5 * sin(uClock * (1.5 + 3.0 * r2) + r3 * 40.0);
+  vA = bright * twinkle * (1.0 - age) * smoothstep(-0.004, 0.02, d.y);
+  float bv = aMag.y;
+  vC = bv < 0.4 ? mix(vec3(0.55, 0.74, 1.0), vec3(0.95, 0.97, 1.0), clamp((bv + 0.3) / 0.7, 0.0, 1.0)) : mix(vec3(1.0, 0.95, 0.86), vec3(1.0, 0.58, 0.30), clamp((bv - 0.4) / 1.2, 0.0, 1.0));
+  gl_PointSize = (1.6 + 4.6 * r3 * r3 * r3 + 2.2 * bright) * uPx;
+  gl_Position = (k > 0.0 && age < 1.0 && a < uTrail && q.w > 0.02) ? vec4(q.xy, 0.0, q.w) : vec4(2.0, 2.0, 2.0, 1.0);
+}"#;
 
 /// 선분 여러 개를 굵기 있는 띠로
 pub const LINE_VS: &str = r#"

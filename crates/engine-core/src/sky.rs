@@ -179,6 +179,8 @@ pub const PLANETS: [&str; 5] = ["수성", "금성", "화성", "목성", "토성"
 pub struct Sky {
     t: f64,
     lat: f64,
+    /// 지방 항성시(°)
+    pub lst: f64,
     to_local: Mat3,
 }
 
@@ -186,7 +188,7 @@ impl Sky {
     pub fn new(lat: f64, lon: f64, time: Time) -> Self {
         let t = time.t();
         let lst = time.lst(lon) + nutation_lon(t) * cosd(obliquity(t));
-        Sky { t, lat, to_local: local(lat, lst) }
+        Sky { t, lat, lst: lst.rem_euclid(360.0), to_local: local(lat, lst) }
     }
     fn body(&self, eq: Vec3, dist: f64, mag: f64) -> Body {
         let mut v = apply(&self.to_local, eq);
@@ -242,6 +244,14 @@ impl Sky {
     pub fn equator_matrix(&self) -> Mat3 {
         self.to_local
     }
+    /// 땅에서 본 방향(굴절 전) → 그날의 적도 좌표
+    pub fn to_equator(&self, v: Vec3) -> Vec3 {
+        apply(&transpose(&self.to_local), v)
+    }
+    /// J2000 적도 좌표 → 그날의 적도 좌표
+    pub fn of_date(&self, v: Vec3) -> Vec3 {
+        apply(&precession(self.t), v)
+    }
     pub fn star(&self, ra: f64, dec: f64) -> (f64, f64) {
         azalt(apply(&self.star_matrix(), from_radec(ra, dec)))
     }
@@ -284,6 +294,47 @@ pub fn diurnal_circle(lat: f64, dec: f64, n: usize) -> Vec<Vec3> {
     let m = local(lat, 0.0);
     (0..=n).map(|i| refract(apply(&m, from_radec(180.0 - i as f64 * 360.0 / n as f64, dec)))).collect()
 }
+pub fn transpose(m: &Mat3) -> Mat3 {
+    std::array::from_fn(|r| std::array::from_fn(|c| m[c][r]))
+}
+
+/// 별 하나의 하루. 시각은 기준 날짜 0시부터의 분
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct StarDay {
+    /// 가장 높은 때와 그 방위·고도
+    pub top: Event,
+    /// 지지 않는 별이면 둘 다 None
+    pub rise: Option<Event>,
+    pub set: Option<Event>,
+    /// 하루 내내 지평선 위
+    pub always: bool,
+    /// 천구의 북극에서 떨어진 각도
+    pub from_pole: f64,
+}
+
+/// eq(그날의 적도 좌표)의 별이 near분에 가장 가까이 남중하는 때와 그 앞뒤로 뜨고 지는 때. 아예 뜨지 않으면 None
+pub fn star_day(lat: f64, lon: f64, date: Date, eq: Vec3, near: f64) -> Option<StarDay> {
+    const TURN: f64 = 360.985_647_37 / 1440.0;
+    let dec = eq[2].clamp(-1.0, 1.0).asin().to_degrees();
+    let ra = eq[1].atan2(eq[0]).to_degrees();
+    let h = (Sky::new(lat, lon, Time::kst(date, near)).lst - ra + 540.0).rem_euclid(360.0) - 180.0;
+    let top = near - h / TURN;
+    let at = |minute: f64| {
+        let (az, alt) = azalt(apply(&local(lat, (minute - top) * TURN + ra), eq));
+        Event { minute, az, alt: alt + refraction(alt) }
+    };
+    // 굴절 때문에 실제로는 지평선 조금 아래(-0.57°)에서 뜨고 진다
+    let edge = -0.567;
+    let c = (sind(edge) - sind(lat) * sind(dec)) / (cosd(lat) * cosd(dec));
+    if c >= 1.0 {
+        return None;
+    }
+    let always = c <= -1.0;
+    let half = c.clamp(-1.0, 1.0).acos().to_degrees() / TURN;
+    let some = |m: f64| (!always).then(|| at(m));
+    Some(StarDay { top: at(top), rise: some(top - half), set: some(top + half), always, from_pole: 90.0 - dec })
+}
+
 pub fn sun_declination(time: Time) -> f64 {
     let t = time.t();
     ecl_to_eq(sun_longitude(t), 0.0, obliquity(t))[2].asin().to_degrees()

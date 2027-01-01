@@ -17,6 +17,7 @@ pub struct SkyRenderer {
     sky: glow::Program,
     star: glow::Program,
     trail: glow::Program,
+    dust: glow::Program,
     line: glow::Program,
     moon: glow::Program,
     far: glow::Program,
@@ -26,6 +27,8 @@ pub struct SkyRenderer {
     stars: Buf,
     trails: Buf,
     planets: Buf,
+    /// 행성과 해·달의 궤적용 (그날의 적도 좌표)
+    movers: Buf,
     constellations: Buf,
     paths: Buf,
     far_mesh: Option<GpuMesh>,
@@ -54,6 +57,14 @@ pub struct SkyView<'a> {
     pub equator: Mat3,
     /// 궤적 길이(라디안)
     pub trail: f32,
+    /// movers의 궤적 길이(라디안)
+    pub mover_trail: f32,
+    /// 궤적에 빛가루를 뿌린다
+    pub dust: bool,
+    /// 지방 항성시를 1200칸으로 나눈 값
+    pub grid: f32,
+    /// 반짝임에 쓰는 시각(초)
+    pub clock: f32,
     pub constellations: bool,
     pub land: bool,
     /// 먼 지형의 가운데가 장면 원점에서 떨어진 만큼
@@ -63,6 +74,8 @@ pub struct SkyView<'a> {
 
 const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 const SEGMENTS: i32 = 96;
+/// 빛가루를 뿌릴 밝은 별의 수
+const DUSTY: i32 = 240;
 pub const NIGHT: [f32; 3] = [0.0019, 0.0034, 0.0092];
 
 fn bytes(v: &[f32]) -> Vec<u8> {
@@ -102,6 +115,7 @@ impl SkyRenderer {
                 sky: make(&[SKY_VS], &[COMMON, SKY_FS])?,
                 star: make(&star_vs, &[STAR_FS])?,
                 trail: make(&[REFRACT, TRAIL_VS], &[TRAIL_FS])?,
+                dust: make(&[REFRACT, DUST_VS], &[STAR_FS])?,
                 line: make(&[REFRACT, LINE_VS], &[LINE_FS])?,
                 moon: make(&["uniform vec3 uMoon;\n", MOON_VS], &[COMMON, MOON_FS])?,
                 far: make(&[FAR_VS], &[COMMON, SURFACE, FAR_FS])?,
@@ -111,6 +125,7 @@ impl SkyRenderer {
                 stars: bufs(0)?,
                 trails: bufs(1)?,
                 planets: bufs(0)?,
+                movers: bufs(1)?,
                 constellations: seg()?,
                 paths: seg()?,
                 far_mesh: None,
@@ -137,6 +152,11 @@ impl SkyRenderer {
     pub fn set_planets(&mut self, r: &Renderer, v: &[f32]) {
         unsafe { fill(&r.gl, &self.planets, v) };
         self.planets.count = v.len() as i32 / 5;
+    }
+    /// (그날의 적도 좌표 x, y, z, 등급, 색지수) 반복
+    pub fn set_movers(&mut self, r: &Renderer, v: &[f32]) {
+        unsafe { fill(&r.gl, &self.movers, v) };
+        self.movers.count = v.len() as i32 / 5;
     }
     /// (점 a, 점 b, 색 rgba) 반복
     pub fn set_paths(&mut self, r: &Renderer, v: &[f32]) {
@@ -228,16 +248,32 @@ impl SkyRenderer {
 
             // 별과 행성: 빛을 더한다
             gl.blend_func_separate(glow::ONE, glow::ONE, glow::ZERO, glow::ONE);
-            if v.limit > -4.0 {
-                if v.trail > 0.001 {
-                    let p = self.trail;
-                    mats(p, &v.precession, &v.equator);
-                    set1(gl, p, "uTrail", v.trail);
-                    set1(gl, p, "uLimit", v.limit.min(4.6));
-                    gl.uniform_1_i32(gl.get_uniform_location(p, "uSeg").as_ref(), SEGMENTS);
-                    gl.bind_vertex_array(Some(self.trails.vao));
-                    gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, SEGMENTS * 2 + 2, self.trails.count.min(1100));
+            let leave = |b: &Buf, pre: &Mat3, trail: f32, limit: f32| {
+                if trail < 0.001 || b.count == 0 {
+                    return;
                 }
+                gl.bind_vertex_array(Some(b.vao));
+                let p = self.trail;
+                mats(p, pre, &v.equator);
+                set1(gl, p, "uTrail", trail);
+                set1(gl, p, "uLimit", limit);
+                set1(gl, p, "uDim", if v.dust { 0.6 } else { 1.0 });
+                gl.uniform_1_i32(gl.get_uniform_location(p, "uSeg").as_ref(), SEGMENTS);
+                gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, SEGMENTS * 2 + 2, b.count.min(1100));
+                if v.dust {
+                    let p = self.dust;
+                    mats(p, pre, &v.equator);
+                    set1(gl, p, "uTrail", trail);
+                    set1(gl, p, "uLimit", limit);
+                    set1(gl, p, "uGrid", v.grid);
+                    set1(gl, p, "uClock", v.clock);
+                    let n = (trail / std::f32::consts::TAU * 1200.0).ceil().min(1200.0) as i32;
+                    gl.draw_arrays_instanced(glow::POINTS, 0, n, b.count.min(DUSTY));
+                }
+            };
+            leave(&self.movers, &IDENTITY, v.mover_trail, v.limit.max(4.6));
+            if v.limit > -4.0 {
+                leave(&self.trails, &v.precession, v.trail, v.limit.min(4.6));
                 mats(self.star, &v.precession, &v.equator);
                 gl.bind_vertex_array(Some(self.stars.vao));
                 gl.draw_arrays(glow::POINTS, 0, self.stars.count);

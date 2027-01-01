@@ -41,6 +41,8 @@ pub struct Look {
     pub eye: [f64; 3],
     /// 화면 짧은 쪽의 시야각(°)
     pub fov: f64,
+    /// 화면이 기울어진 각도(°). 별을 고정하고 볼 때만 0이 아니다
+    pub roll: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -64,7 +66,22 @@ impl Camera {
         let (y, p) = (self.yaw.to_radians(), self.pitch.to_radians());
         let forward = [y.sin() * p.cos(), -p.sin(), -y.cos() * p.cos()];
         let right = [y.cos(), 0.0, y.sin()];
-        (right, cross(right, forward), forward)
+        let up = cross(right, forward);
+        let roll = self.look.map_or(0.0, |l| l.roll);
+        if roll == 0.0 {
+            return (right, up, forward);
+        }
+        let (s, c) = roll.to_radians().sin_cos();
+        let mix = |a: f64, b: f64| std::array::from_fn(|i| right[i] * a + up[i] * b);
+        (mix(c, s), mix(-s, c), forward)
+    }
+
+    /// 세 축 → (방위, 고도, 기울기). axes의 반대
+    pub fn from_axes(right: [f64; 3], forward: [f64; 3]) -> (f64, f64, f64) {
+        let yaw = forward[0].atan2(-forward[2]);
+        let level = [yaw.cos(), 0.0, yaw.sin()];
+        let roll = dot(right, cross(level, forward)).atan2(dot(right, level));
+        (yaw.to_degrees().rem_euclid(360.0), forward[1].clamp(-1.0, 1.0).asin().to_degrees(), roll.to_degrees())
     }
 
     pub fn eye(&self) -> [f64; 3] {

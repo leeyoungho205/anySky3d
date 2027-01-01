@@ -24,6 +24,14 @@ async function open(hash = '', opt = {}) {
 const ready = (p) => p.waitForFunction(() => (document.querySelector('#clock-time').textContent || document.querySelector('#sky-clock').textContent) && document.querySelector('#busy').hidden, null, { timeout: 40000 });
 const map = '#v=map&at=37.5235,126.9255';
 const dawn = '#v=sun&at=37.69183,129.0331&d=2027-01-01';
+const star = dawn.replace('sun', 'star');
+const scrub = (p, v) => p.$eval('#sky-time', (e, t) => { e.value = t; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }, v).then(() => p.waitForTimeout(200));
+/** 보이는 이름표의 위쪽 가운데 */
+const labelAt = async (p, name) => {
+  await p.waitForTimeout(250);
+  const r = await p.waitForFunction((n) => { const e = [...document.querySelectorAll('#sky-labels>span')].find((e) => e.textContent === n && e.style.visibility === 'visible'); if (!e) return null; const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y]; }, name);
+  return r.jsonValue();
+};
 const text = (p, s) => p.textContent(s);
 const at = (p) => p.url().match(/at=([\d.]+),([\d.]+)/).slice(1).map(Number);
 const CLIP = { x: 300, y: 120, width: 800, height: 330 };
@@ -243,7 +251,6 @@ const tests = {
     const p = await open();
     assert.match(await text(p, '#info summary'), /^해돋이 0[4-7]:\d\d/);
     assert.match(p.url(), /v=sun&at=37\.69183,129\.03310/);
-    await p.goto('about:blank'); await p.goto(URL_ + dawn); await ready(p);
     assert.match(await text(p, '#info summary'), /^해돋이 07:39동남동쪽 119°/);
     await p.waitForFunction(() => !/먼 산/.test(document.querySelector('#info-body').textContent));
     assert.ok(await colors(p) > 100);
@@ -282,6 +289,92 @@ const tests = {
     await p.click('#sky-play');
     const t = await text(p, '#sky-clock');
     await p.waitForFunction((v) => document.querySelector('#sky-clock').textContent !== v, t);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '재생하면 궤적이 쌓이고 빛가루를 끌 수 있다'() {
+    const p = await open(star);
+    assert.match(await text(p, '#info-body'), /그려진 궤적1시간/);
+    await p.selectOption('#pace', 'fast');
+    await p.click('#sky-play');
+    await p.waitForFunction(() => +document.querySelector('#sky-time').value > 1420);
+    await p.click('#sky-play');
+    const grown = (+await p.inputValue('#sky-time') - 1230) / 60;
+    const m = (await text(p, '#info-body')).match(/그려진 궤적(\d+)시간(?: (\d+)분)?/);
+    assert.ok(Math.abs(+m[1] + (+(m[2] ?? 0)) / 60 - grown) < 0.05, `${m[0]} ${grown}`);
+    const a = await p.screenshot({ clip: CLIP });
+    await p.uncheck('text=궤적에 빛가루');
+    await p.waitForTimeout(200);
+    assert.ok(!a.equals(await p.screenshot({ clip: CLIP })));
+    assert.match(p.url(), /nodust/);
+    // 시작한 때보다 앞으로 돌리면 궤적이 없다
+    await scrub(p, 1100);
+    assert.match(await text(p, '#info-body'), /그려진 궤적없음/);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '별을 누르면 그 별의 하루를 알려 주고 링크로 이어진다'() {
+    const p = await open(star);
+    await p.click('[data-face="180"]');
+    await scrub(p, 1320);
+    const spot = await labelAt(p, '리겔');
+    await p.mouse.click(spot[0], spot[1] - 7);
+    assert.match(await text(p, '#info summary'), /^리겔뜨고 지는 별/);
+    assert.match(await text(p, '#info-body'), /뜨는 때\d\d:\d\d 동.*가장 높은 때.*지는 때.*푸른 흰색/);
+    await p.waitForSelector('#sky-labels .ring', { state: 'visible' });
+    const dot = await p.getAttribute('.globe .dot', 'cx');
+    await scrub(p, 1470);
+    assert.notEqual(await p.getAttribute('.globe .dot', 'cx'), dot);
+    await p.click('text=가장 높은 때로');
+    assert.match(await text(p, '#info-body'), new RegExp(`가장 높은 때(다음 날 )?${await text(p, '#sky-clock')}`));
+    const q = await open(star + '&x=st17.trplay');
+    assert.match(await text(q, '#info summary'), /^북극성지지 않는 별/);
+    assert.match(await text(q, '#info-body'), /주극성/);
+    await q.selectOption('#follow', '');
+    assert.match(await text(q, '#info summary'), /^북쪽 하늘/);
+    await q.waitForSelector('#sky-labels .ring', { state: 'hidden' });
+    assert.doesNotMatch(q.url(), /x=\S*st\d/);
+    assert.deepEqual([...p.errors, ...q.errors], []);
+    await p.context().close();
+    return q;
+  },
+  async '위도가 높으면 카노푸스는 뜨지 않는다'() {
+    const p = await open('#v=star&at=38.55000,128.40000&d=2027-01-01');
+    await p.selectOption('#follow', '카노푸스');
+    assert.match(await text(p, '#info'), /뜨지 않는 별.*전몰성/);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '별을 고정하면 땅이 돈다'() {
+    const p = await open(star);
+    await p.click('[data-face="180"]');
+    const free = await labelAt(p, '리겔');
+    await p.check('text=별을 고정하고');
+    await scrub(p, 1350);
+    const held = await labelAt(p, '리겔');
+    assert.ok(Math.hypot(held[0] - free[0], held[1] - free[1]) < 3, `${free} ${held}`);
+    assert.match(await text(p, '#info'), /별을 고정한 하늘.*땅이 돕니다/);
+    await p.mouse.move(700, 300); await p.mouse.down(); await p.mouse.move(640, 320, { steps: 4 }); await p.mouse.up();
+    await p.waitForTimeout(700);
+    const dragged = await labelAt(p, '리겔');
+    assert.ok(dragged[0] < held[0] - 30, `${held} ${dragged}`);
+    await p.uncheck('text=별을 고정하고');
+    await scrub(p, 1410);
+    const moved = await labelAt(p, '리겔');
+    assert.ok(Math.hypot(moved[0] - dragged[0], moved[1] - dragged[1]) > 40);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '날마다 넘기면 시각은 그대로이고 별이 하루 1°씩 더 돈다'() {
+    const p = await open(star);
+    await p.selectOption('#pace', 'year');
+    await p.click('#sky-play');
+    await p.waitForFunction(() => /2027\. 1\. (1\d|2\d)/.test(document.querySelector('#sky-day').textContent));
+    await p.click('#sky-play');
+    assert.equal(await text(p, '#sky-clock'), '21:30');
+    const day = +(await text(p, '#sky-day')).split('. ')[2];
+    assert.match(await text(p, '#info-body'), new RegExp(`${day - 1}일을 넘겼습니다.*모두 ${Math.round((day - 1) * 0.9856)}°`));
+    assert.match(await text(p, '#info-body'), new RegExp(`그려진 궤적${day - 1}일`));
     assert.deepEqual(p.errors, []);
     return p;
   },

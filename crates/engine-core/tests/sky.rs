@@ -125,3 +125,53 @@ fn skyline_follows_buildings_and_far_horizon() {
     assert!(limiting_magnitude(-20.0, 0.0, -10.0) > 5.5 && limiting_magnitude(10.0, 0.0, -10.0) < -2.0);
     assert!(limiting_magnitude(-20.0, 1.0, 60.0) < limiting_magnitude(-20.0, 0.1, 60.0));
 }
+
+#[test]
+fn star_day_matches_direct_search() {
+    let (lat, lon, d) = (37.5665, 126.978, Date { year: 2027, month: 1, day: 1 });
+    let alt = |ra: f64, dec: f64, m: f64| {
+        let a = Sky::new(lat, lon, Time::kst(d, m)).star(ra, dec).1;
+        a + refraction(a)
+    };
+    // 시리우스, 베텔게우스, 베가, 안타레스
+    for (ra, dec) in [(101.287, -16.716), (88.793, 7.407), (279.235, 38.784), (247.352, -26.432)] {
+        let now = Sky::new(lat, lon, Time::kst(d, 1440.0));
+        let s = star_day(lat, lon, d, now.of_date(from_radec(ra, dec)), 1440.0).unwrap();
+        assert!(!s.always && (s.top.minute - 1440.0).abs() <= 719.0);
+        let c = crossings(s.top.minute - 718.0, s.top.minute + 718.0, 10.0, |m| alt(ra, dec, m));
+        let (up, down) = (c.iter().find(|c| c.1).unwrap().0, c.iter().find(|c| !c.1).unwrap().0);
+        assert!((up - s.rise.unwrap().minute).abs() < 0.2 && (down - s.set.unwrap().minute).abs() < 0.2, "{ra}: {up} {down} {s:?}");
+        let best = (-60..=60).map(|k| s.top.minute + k as f64).max_by(|a, b| alt(ra, dec, *a).total_cmp(&alt(ra, dec, *b))).unwrap();
+        assert!((best - s.top.minute).abs() <= 1.0 && (alt(ra, dec, best) - s.top.alt).abs() < 0.05);
+    }
+    let now = Sky::new(lat, lon, Time::kst(d, 1440.0));
+    let day = |ra, dec| star_day(lat, lon, d, now.of_date(from_radec(ra, dec)), 1440.0);
+    // 북두칠성의 두베는 지지 않고, 남십자자리의 아크룩스는 뜨지 않는다
+    assert!(day(165.93, 61.75).unwrap().always && day(186.65, -63.1).is_none());
+}
+
+#[test]
+fn locked_camera_turns_with_the_sky() {
+    use engine_core::camera::{dot, Camera, Look};
+    let d = Date { year: 2027, month: 1, day: 1 };
+    let at = |m: f64| Sky::new(37.5, 127.0, Time::kst(d, m));
+    let look = |roll| Some(Look { eye: [0.0; 3], fov: 60.0, roll });
+    let mut c = Camera { look: look(0.0), target: [0.0; 3], yaw: 30.0, pitch: -40.0, dist: 1.0, aspect: 1.5 };
+    let (r, _, f) = c.axes();
+    let (er, ef) = (at(1200.0).to_equator(r), at(1200.0).to_equator(f));
+    let star = at(1200.0).to_equator(dir(50.0, 30.0));
+    let seen = |c: &Camera, m: f64| {
+        let (v, (r, u, f)) = (apply(&at(m).equator_matrix(), star), c.axes());
+        [dot(v, r), dot(v, u), dot(v, f)]
+    };
+    let was = seen(&c, 1200.0);
+    for m in [1300.0, 1600.0, 2000.0] {
+        let e = at(m).equator_matrix();
+        let (yaw, alt, roll) = Camera::from_axes(apply(&e, er), apply(&e, ef));
+        (c.yaw, c.pitch, c.look) = (yaw, -alt, look(roll));
+        assert!(roll.abs() > 5.0);
+        for (a, b) in seen(&c, m).iter().zip(was) {
+            assert!((a - b).abs() < 1e-9, "별이 화면에서 움직였다: {a} {b}");
+        }
+    }
+}
