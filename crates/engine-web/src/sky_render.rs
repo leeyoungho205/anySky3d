@@ -56,6 +56,9 @@ pub struct SkyView<'a> {
     pub trail: f32,
     pub constellations: bool,
     pub land: bool,
+    /// 먼 지형의 가운데가 장면 원점에서 떨어진 만큼
+    pub far_off: [f32; 2],
+    pub near: f32,
 }
 
 const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -273,6 +276,8 @@ impl SkyRenderer {
                 self.common(gl, p, v);
                 let vp = to_f32(&v.camera.view_proj_range(150.0, 60_000.0));
                 gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "uVP").as_ref(), false, &vp);
+                gl.uniform_2_f32(gl.get_uniform_location(p, "uOff").as_ref(), v.far_off[0], v.far_off[1]);
+                set1(gl, p, "uNear", v.near);
                 gl.bind_vertex_array(Some(m.vao));
                 gl.draw_elements(glow::TRIANGLES, m.count, glow::UNSIGNED_INT, 0);
                 // 가까운 땅은 늘 먼 땅 앞에 있다

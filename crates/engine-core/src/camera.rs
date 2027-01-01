@@ -120,12 +120,12 @@ impl Camera {
     }
 
     /// 화면 높이를 1로 본 이동량만큼 땅을 끈다
-    pub fn pan(&mut self, dx: f64, dy: f64, limit: f64) {
+    pub fn pan(&mut self, dx: f64, dy: f64) {
         let y = self.yaw.to_radians();
         let k = 2.0 * self.tan_half() * self.dist;
         let (sx, sy) = (dx * k, dy * k / self.pitch.to_radians().sin().max(0.35));
-        self.target[0] = (self.target[0] - y.cos() * sx + y.sin() * sy).clamp(-limit, limit);
-        self.target[2] = (self.target[2] - y.sin() * sx - y.cos() * sy).clamp(-limit, limit);
+        self.target[0] += -y.cos() * sx + y.sin() * sy;
+        self.target[2] -= y.sin() * sx + y.cos() * sy;
     }
 
     pub fn zoom(&mut self, factor: f64, max: f64) {
@@ -133,16 +133,29 @@ impl Camera {
     }
 }
 
+/// 공 모양 범위가 화면에 걸칠 수 있는가 (vp는 열 우선)
+pub fn in_view(vp: &[f64; 16], c: [f64; 3], r: f64) -> bool {
+    let row = |i: usize| [vp[i], vp[4 + i], vp[8 + i], vp[12 + i]];
+    let w = row(3);
+    [0, 1].iter().flat_map(|&a| [(a, 1.0), (a, -1.0)]).all(|(a, s)| {
+        let k = row(a);
+        let p: [f64; 4] = std::array::from_fn(|i| w[i] + s * k[i]);
+        let l = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] > -r * l
+    })
+}
+
 /// 태양에서 내려다본 직교 투영. 장면 전체(모서리 8개)를 꼭 맞게 담는다.
-pub fn light_matrix(sun: [f64; 3], half: f64, low: f64, high: f64) -> [f64; 16] {
+/// center는 담을 영역의 가운데.
+pub fn light_matrix(sun: [f64; 3], center: [f64; 2], half: f64, low: f64, high: f64) -> [f64; 16] {
     let up = if sun[1].abs() > 0.99 { [0.0, 0.0, -1.0] } else { [0.0, 1.0, 0.0] };
     let r = norm(cross(up, sun));
     let u = cross(sun, r);
     let v = view(r, u, sun, [0.0; 3]);
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for x in [-half, half] {
+    for x in [center[0] - half, center[0] + half] {
         for y in [low, high] {
-            for z in [-half, half] {
+            for z in [center[1] - half, center[1] + half] {
                 for (a, axis) in [r, u, sun].iter().enumerate() {
                     let d = dot(*axis, [x, y, z]);
                     lo[a] = lo[a].min(d);

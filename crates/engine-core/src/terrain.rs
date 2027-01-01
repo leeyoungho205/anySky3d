@@ -3,10 +3,15 @@
 use crate::geo::{lonlat_to_tile, point_in_rings, Frame};
 use crate::mesh::{Mesh, Vertex, ID_SKIRT, ID_TERRAIN};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 const SIZE: usize = 256;
+/// 부드럽게 만드는 횟수
+const SMOOTH: usize = 6;
 
-pub struct DemTile(Vec<f32>);
+/// 여러 장면과 지도 조각이 같은 타일을 나눠 쓴다
+#[derive(Clone)]
+pub struct DemTile(Rc<Vec<f32>>);
 
 impl DemTile {
     /// 높이(m) = R×256 + G + B/256 − 32768
@@ -24,7 +29,7 @@ impl DemTile {
             .chunks_exact(ch)
             .map(|p| p[0] as f32 * 256.0 + p[1] as f32 + p[2] as f32 / 256.0 - 32768.0)
             .collect();
-        Ok(DemTile(h))
+        Ok(DemTile(Rc::new(h)))
     }
 
     /// 타일 안 위치(0~1)의 높이. 네 점을 이어 어림한다.
@@ -62,29 +67,47 @@ impl Terrain {
             let t = tiles.get(&(tx as u32, ty as u32))?;
             Some(t.0[py.rem_euclid(SIZE as i64) as usize * SIZE + px.rem_euclid(SIZE as i64) as usize])
         };
-        let mut h = Vec::with_capacity(n * n);
-        for j in 0..n {
-            for i in 0..n {
-                let [lon, lat] = frame.to_lonlat(-half + i as f64 * step, -half + j as f64 * step);
+        let r = (70.0 / step).round() as usize;
+        // 거르기가 미치는 만큼 바깥까지 읽어야 이웃 조각과 높이가 이어진다
+        let pad = 2 * r + SMOOTH;
+        let m = n + 2 * pad;
+        let mut raw = Vec::with_capacity(m * m);
+        for j in 0..m {
+            for i in 0..m {
+                let [lon, lat] = frame.to_lonlat(-half + (i as f64 - pad as f64) * step, -half + (j as f64 - pad as f64) * step);
                 let t = lonlat_to_tile(lon, lat, zoom);
                 let (fx, fy) = (t[0] * SIZE as f64 - 0.5, t[1] * SIZE as f64 - 0.5);
                 let (ix, iy) = (fx.floor(), fy.floor());
                 let (u, v) = ((fx - ix) as f32, (fy - iy) as f32);
                 let (ix, iy) = (ix as i64, iy as i64);
-                // 가장자리 반 픽셀은 이웃 타일이 없을 수 있어 자기 자신으로 대신한다
-                let near = pixel((t[0] * SIZE as f64) as i64, (t[1] * SIZE as f64) as i64)?;
-                let g = |dx, dy| pixel(ix + dx, iy + dy).unwrap_or(near);
-                let a = g(0, 0) * (1.0 - u) + g(1, 0) * u;
-                let b = g(0, 1) * (1.0 - u) + g(1, 1) * u;
-                // 바다 밑바닥 깊이가 들어 있으므로 해수면에서 자른다
-                h.push((a * (1.0 - v) + b * v).max(0.0));
+                raw.push(pixel((t[0] * SIZE as f64) as i64, (t[1] * SIZE as f64) as i64).map(|near| {
+                    // 가장자리 반 픽셀은 이웃 타일이 없을 수 있어 자기 자신으로 대신한다
+                    let g = |dx, dy| pixel(ix + dx, iy + dy).unwrap_or(near);
+                    let a = g(0, 0) * (1.0 - u) + g(1, 0) * u;
+                    let b = g(0, 1) * (1.0 - u) + g(1, 1) * u;
+                    // 바다 밑바닥 깊이가 들어 있으므로 해수면에서 자른다
+                    (a * (1.0 - v) + b * v).max(0.0)
+                }));
             }
         }
-        h = remove_buildings(&h, n, (70.0 / step).round() as usize);
-        // 원자료(약 30 m 간격)의 계단을 부드럽게
-        for _ in 0..6 {
-            h = blur(&h, n);
+        // 바깥쪽에 타일이 없으면 안쪽 가장자리 값을 늘여 쓴다. 안쪽이 비면 만들 수 없다.
+        // 조각의 변은 타일 경계와 겹쳐서, 반올림으로 이웃에 걸친 한 줄은 안쪽 값으로 본다
+        let inner = |i: usize| i.clamp(pad + 1, pad + n - 2);
+        let mut h = Vec::with_capacity(m * m);
+        for j in 0..m {
+            for i in 0..m {
+                h.push(match raw[j * m + i] {
+                    Some(v) => v,
+                    None => raw[inner(j) * m + inner(i)]?,
+                });
+            }
         }
+        h = remove_buildings(&h, m, r);
+        // 원자료(약 30 m 간격)의 계단을 부드럽게
+        for _ in 0..SMOOTH {
+            h = blur(&h, m);
+        }
+        let h: Vec<f32> = (0..n).flat_map(|j| h[(j + pad) * m + pad..(j + pad) * m + pad + n].to_vec()).collect();
         let min = h.iter().copied().fold(f32::MAX, f32::min) as f64;
         let max = h.iter().copied().fold(f32::MIN, f32::max) as f64;
         Some(Terrain { n, half, step, h, min, max })
@@ -153,7 +176,7 @@ impl Terrain {
                     self.normal(x, z),
                     [i as f32 / (n - 1) as f32, j as f32 / (n - 1) as f32],
                     ID_TERRAIN,
-                    false,
+                    0,
                 ));
             }
         }
@@ -179,7 +202,7 @@ impl Terrain {
                 let (i, j) = at(k);
                 let (x, z) = (pos(i), pos(j));
                 for y in [floor, self.h[j * n + i] as f64] {
-                    m.vertices.push(Vertex::new([x, y, z], nrm, [0.0, 0.0], ID_SKIRT, false));
+                    m.vertices.push(Vertex::new([x, y, z], nrm, [0.0, 0.0], ID_SKIRT, 0));
                 }
             }
             for k in 0..e as u32 {

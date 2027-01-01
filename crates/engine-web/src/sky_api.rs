@@ -2,11 +2,12 @@
 
 use crate::render::View;
 use crate::sky_render::{SkyRenderer, SkyView};
+use crate::stream::EYE;
 use crate::{err, Engine};
 use engine_core::atmosphere::{limiting_magnitude, Atmosphere, SkyLight};
-use engine_core::camera::Look;
+use engine_core::camera::{Camera, Look};
 use engine_core::far::{far_tiles, FarTerrain, Skyline, FAR_ZOOM};
-use engine_core::geo::point_in_rings;
+use engine_core::geo::{point_in_rings, Frame};
 use engine_core::sky::{self, Sky, Time, Vec3};
 use engine_core::sun::Date;
 use engine_core::terrain::DemTile;
@@ -18,8 +19,6 @@ use wasm_bindgen::prelude::*;
 const STARS: &[u8] = include_bytes!("../../engine-core/data/stars.bin");
 const LINES: &[u8] = include_bytes!("../../engine-core/data/lines.bin");
 const NAMES: &str = include_str!("../../engine-core/data/names.json");
-/// 사람 눈높이(m)
-const EYE: f64 = 1.6;
 /// 해 윗가장자리가 지평선에 닿을 때 해 중심의 높이(사인값)
 const EDGE: f64 = -0.00466;
 const DIRS: [&str; 8] = ["북", "북동", "동", "남동", "남", "남서", "서", "북서"];
@@ -117,6 +116,12 @@ impl SkyState {
             px: 1.0,
         })
     }
+    pub fn far_frame(&self) -> Option<Frame> {
+        self.far.as_ref().map(|f| f.frame)
+    }
+    pub fn heading(&self) -> f64 {
+        self.yaw
+    }
 }
 
 impl Engine {
@@ -126,7 +131,7 @@ impl Engine {
         Ok((ll[1], ll[0]))
     }
     fn update_skyline(&mut self) {
-        self.s.skyline = if self.s.opt.land { Skyline::new(self.s.look.eye, self.scene.as_ref(), self.s.far.as_ref()) } else { Skyline::flat() };
+        self.s.skyline = if self.s.opt.land { Skyline::new(self.s.look.eye, self.scene.as_ref(), self.s.far.as_ref(), &self.scene.as_ref().map_or(vec![], |s| self.c.roofs(&s.frame))) } else { Skyline::flat() };
     }
     /// 새 장면을 만든 뒤: 눈을 가운데 세우고 먼 지형을 비운다
     pub(crate) fn sky_reset(&mut self) -> Result<(), String> {
@@ -217,11 +222,16 @@ impl Engine {
         self.s.gpu.set_paths(&self.r, &v);
     }
 
-    fn onto_screen(&self) -> impl Fn(Vec3) -> [f32; 3] {
+    pub(crate) fn sky_camera(&self) -> Camera {
         let mut cam = self.cam;
         cam.look = Some(self.s.look);
         cam.yaw = self.s.yaw;
         cam.pitch = -self.s.alt;
+        cam
+    }
+
+    fn onto_screen(&self) -> impl Fn(Vec3) -> [f32; 3] {
+        let cam = self.sky_camera();
         let (r, u, f) = cam.axes();
         let (t, aspect) = (cam.tan_half(), cam.aspect);
         move |d| {
@@ -234,10 +244,9 @@ impl Engine {
 
     pub(crate) fn render_sky(&mut self) {
         let (Some(scene), Some(now)) = (&self.scene, self.s.now) else { return };
-        let mut cam = self.cam;
-        cam.look = Some(self.s.look);
-        cam.yaw = self.s.yaw;
-        cam.pitch = -self.s.alt;
+        let cam = self.sky_camera();
+        let chunks = self.c.draws(&scene.frame);
+        let (low, high) = self.c.range(scene.terrain.min, scene.top());
         let (sun, moon) = (now.sun(), now.moon());
         let t = self.s.atmo.extinction_at(moon.alt);
         let lit = now.moon_lit();
@@ -261,6 +270,8 @@ impl Engine {
             trail: (self.s.trail / 1436.07 * std::f64::consts::TAU) as f32,
             constellations: self.s.opt.constellations,
             land: self.s.opt.land,
+            far_off: self.s.far_frame().map_or([0.0; 2], |f| scene.frame.to_local(f.lon0, f.lat0).map(|v| v as f32)),
+            near: scene.half as f32,
         };
         self.s.gpu.render(&self.r, &v);
         if self.s.opt.land {
@@ -271,11 +282,14 @@ impl Engine {
                 sun: sun.dir,
                 half: scene.half,
                 radius: scene.radius,
-                low: scene.terrain.min - 40.0,
-                high: scene.top(),
+                low: low - 40.0,
+                high,
                 selected: -9.0,
                 shadows: true,
                 heat: false,
+                chunks: &chunks,
+                focus: self.focus(),
+                reach: self.c.reach,
             };
             let gpu = &self.s.gpu;
             self.r.render(&near, Some(&|gl, p| unsafe { gpu.common(gl, p, &v) }));
@@ -320,6 +334,11 @@ impl Engine {
         }
         self.s.on = on;
         self.r.invalidate_shadow();
+    }
+    /// 걷기를 멈췄거나 둘레 지도가 늘었을 때: 가리는 것을 다시 살핀다
+    pub fn settle(&mut self) -> Result<(), JsError> {
+        self.update_skyline();
+        self.update_sky()
     }
     /// 서는 자리(장면 좌표 m)를 옮긴다
     pub fn stand_at(&mut self, x: f64, z: f64) -> Result<(), JsError> {

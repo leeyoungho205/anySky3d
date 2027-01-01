@@ -5,6 +5,7 @@
 
 pub mod atmosphere;
 pub mod camera;
+pub mod chunk;
 pub mod far;
 pub mod geo;
 pub mod glb;

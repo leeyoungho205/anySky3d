@@ -15,7 +15,7 @@ pub const MARGIN: f64 = 300.0;
 /// OpenMapTiles가 높이 정보가 없는 건물에 넣는 기본값(m)
 const DEFAULT_HEIGHT: f64 = 5.0;
 
-const LAYERS: &[&str] = &[
+pub(crate) const LAYERS: &[&str] = &[
     "building", "landcover", "landuse", "park", "water", "waterway", "transportation", "poi", "place",
 ];
 
@@ -39,6 +39,16 @@ pub struct Building {
 impl Building {
     pub fn height(&self) -> f64 {
         self.top - self.ground
+    }
+    pub fn center(&self) -> [f64; 2] {
+        [(self.bbox[0] + self.bbox[2]) / 2.0, (self.bbox[1] + self.bbox[3]) / 2.0]
+    }
+    /// 땅 위 위치로 정해지는 번호(0~127). 장면을 다시 만들어도 같은 건물은 같은 색이 된다.
+    pub fn seed(&self, frame: &Frame) -> i8 {
+        let c = self.center();
+        let ll = frame.to_lonlat(c[0], c[1]);
+        let q = |v: f64| (v * 2e4).round() as i64 as u64;
+        (q(ll[0]).wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(q(ll[1]).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) >> 57) as i8
     }
 }
 
@@ -113,30 +123,6 @@ impl SceneBuilder {
         Ok(())
     }
 
-    /// 고도 자료는 바닷가에서 몇 m씩 틀린다. 지도에 바다로 그려진 곳은 해수면(0 m)으로 맞춘다.
-    fn level_sea(&self, t: &mut Terrain) {
-        for (tx, ty, layers) in &self.vector {
-            let (tx, ty) = (*tx as f64, *ty as f64);
-            for l in layers.iter().filter(|l| l.name == "water") {
-                for f in l.features.iter().filter(|f| f.kind == GeomType::Polygon && l.str(f, "class") == Some("ocean")) {
-                    let rings: Vec<Vec<[f64; 2]>> = f
-                        .parts
-                        .iter()
-                        .map(|r| {
-                            r.iter()
-                                .map(|p| {
-                                    let ll = tile_to_lonlat(tx + p[0] / l.extent, ty + p[1] / l.extent, VECTOR_ZOOM);
-                                    self.frame.to_local(ll[0], ll[1])
-                                })
-                                .collect()
-                        })
-                        .collect();
-                    t.flatten(&rings);
-                }
-            }
-        }
-    }
-
     /// V-World GIS건물통합정보(GeoJSON 도형 목록)를 넣는다. 높이가 없으면 지상 층수로 어림한다.
     pub fn add_official(&mut self, features: &str) -> Result<usize, String> {
         #[derive(serde::Deserialize)]
@@ -175,7 +161,11 @@ impl SceneBuilder {
         let dem = Terrain::from_dem(&self.frame, half, DEM_ZOOM, &self.dem);
         let has_terrain = dem.is_some();
         let mut terrain = dem.unwrap_or_else(|| Terrain::flat(half));
-        self.level_sea(&mut terrain);
+        for (tx, ty, layers) in &self.vector {
+            for rings in sea_rings(&self.frame, *tx, *ty, layers) {
+                terrain.flatten(&rings);
+            }
+        }
         let terrain = terrain;
 
         let mut buildings = Vec::new();
@@ -186,68 +176,41 @@ impl SceneBuilder {
             buildings.extend(make_building(rings, *h, 0.0, &terrain, self.radius, half));
         }
         for (tx, ty, layers) in &self.vector {
-            let (tx, ty) = (*tx as f64, *ty as f64);
-            for l in layers {
-                let local = |p: [f64; 2]| {
-                    let ll = tile_to_lonlat(tx + p[0] / l.extent, ty + p[1] / l.extent, VECTOR_ZOOM);
-                    self.frame.to_local(ll[0], ll[1])
-                };
-                match l.name.as_str() {
-                    "building" if !self.official.is_empty() => {}
-                    "building" => {
-                        for f in l.features.iter().filter(|f| f.kind == GeomType::Polygon) {
-                            // 부분별 입체 모형이 따로 있는 건물의 겉 윤곽은 건너뛴다
-                            if l.truthy(f, "hide_3d") {
-                                continue;
-                            }
-                            let h = l.num(f, "render_height").unwrap_or(DEFAULT_HEIGHT);
-                            let low = l.num(f, "render_min_height").unwrap_or(0.0);
-                            for rings in polygons(&f.parts, l.extent) {
-                                let rings = rings.into_iter().map(|r| r.into_iter().map(local).collect()).collect();
-                                buildings.extend(make_building(rings, h, low, &terrain, self.radius, half));
-                            }
-                        }
+            let local = tile_to_local(&self.frame, *tx, *ty);
+            if self.official.is_empty() {
+                buildings.extend(read_osm_buildings(&self.frame, *tx, *ty, layers, &terrain, self.radius, half));
+            }
+            ground.extend(read_ground(layers, |p, extent| {
+                let q = local(p, extent);
+                [((q[0] + half) / (2.0 * half)) as f32, ((q[1] + half) / (2.0 * half)) as f32]
+            }));
+            for l in layers.iter().filter(|l| matches!(l.name.as_str(), "poi" | "place")) {
+                for f in l.features.iter().filter(|f| f.kind == GeomType::Point) {
+                    let class = l.str(f, "class").unwrap_or("");
+                    let (kind, rank) = match (l.name.as_str(), class) {
+                        ("poi", "railway") => ("station", 0),
+                        ("poi", "park") => ("park", 2),
+                        ("poi", "school" | "college" | "town_hall") => ("poi", 3),
+                        ("poi", "hospital") => ("poi", 3),
+                        ("place", "suburb" | "quarter" | "neighbourhood" | "village" | "island") => ("place", 1),
+                        _ => continue,
+                    };
+                    // 지하철 출입구("3번 출구")는 이름표에서 뺀다
+                    if kind == "station" && l.str(f, "subclass").is_some_and(|s| s.contains("entrance")) {
+                        continue;
                     }
-                    "poi" | "place" => {
-                        for f in l.features.iter().filter(|f| f.kind == GeomType::Point) {
-                            let class = l.str(f, "class").unwrap_or("");
-                            let (kind, rank) = match (l.name.as_str(), class) {
-                                ("poi", "railway") => ("station", 0),
-                                ("poi", "park") => ("park", 2),
-                                ("poi", "school" | "college" | "town_hall") => ("poi", 3),
-                                ("poi", "hospital") => ("poi", 3),
-                                ("place", "suburb" | "quarter" | "neighbourhood" | "village" | "island") => ("place", 1),
-                                _ => continue,
-                            };
-                            // 지하철 출입구("3번 출구")는 이름표에서 뺀다
-                            if kind == "station" && l.str(f, "subclass").is_some_and(|s| s.contains("entrance")) {
-                                continue;
-                            }
-                            let Some(name) = l.str(f, "name:ko").or_else(|| l.str(f, "name")) else { continue };
-                            // 원자료에는 학원·의원도 학교·병원으로 들어 있어 이름으로 거른다
-                            if kind == "poi" && !["학교", "대학", "병원", "청", "센터"].iter().any(|s| name.ends_with(s)) {
-                                continue;
-                            }
-                            let p = local(f.parts[0][0]);
-                            if p[0].abs().max(p[1].abs()) > self.radius {
-                                continue;
-                            }
-                            let order = rank * 1000 + l.num(f, "rank").unwrap_or(500.0).min(999.0) as i32;
-                            let y = terrain.height(p[0], p[1]);
-                            labels.push((order, Label { name: name.to_string(), kind, x: p[0], y, z: p[1] }));
-                        }
+                    let Some(name) = l.str(f, "name:ko").or_else(|| l.str(f, "name")) else { continue };
+                    // 원자료에는 학원·의원도 학교·병원으로 들어 있어 이름으로 거른다
+                    if kind == "poi" && !["학교", "대학", "병원", "청", "센터"].iter().any(|s| name.ends_with(s)) {
+                        continue;
                     }
-                    _ => {
-                        for f in &l.features {
-                            let Some(code) = ground_code(l, f) else { continue };
-                            let to_unit = |p: &[f64; 2]| {
-                                let q = local(*p);
-                                [((q[0] + half) / (2.0 * half)) as f32, ((q[1] + half) / (2.0 * half)) as f32]
-                            };
-                            let parts = f.parts.iter().map(|r| r.iter().map(to_unit).collect()).collect();
-                            ground.push(GroundShape { code, parts });
-                        }
+                    let p = local(f.parts[0][0], l.extent);
+                    if p[0].abs().max(p[1].abs()) > self.radius {
+                        continue;
                     }
+                    let order = rank * 1000 + l.num(f, "rank").unwrap_or(500.0).min(999.0) as i32;
+                    let y = terrain.height(p[0], p[1]);
+                    labels.push((order, Label { name: name.to_string(), kind, x: p[0], y, z: p[1] }));
                 }
             }
         }
@@ -266,6 +229,60 @@ impl SceneBuilder {
         scene.labels = labels;
         scene
     }
+}
+
+/// 타일 안 좌표(0~extent) → 장면 좌표
+fn tile_to_local(frame: &Frame, tx: u32, ty: u32) -> impl Fn([f64; 2], f64) -> [f64; 2] + '_ {
+    move |p, extent| {
+        let ll = tile_to_lonlat(tx as f64 + p[0] / extent, ty as f64 + p[1] / extent, VECTOR_ZOOM);
+        frame.to_local(ll[0], ll[1])
+    }
+}
+
+/// 고도 자료는 바닷가에서 몇 m씩 틀린다. 지도에 바다로 그려진 곳을 해수면(0 m)으로 맞추는 데 쓴다.
+pub(crate) fn sea_rings(frame: &Frame, tx: u32, ty: u32, layers: &[Layer]) -> Vec<Vec<Vec<[f64; 2]>>> {
+    let local = tile_to_local(frame, tx, ty);
+    let water = layers.iter().filter(|l| l.name == "water");
+    water
+        .flat_map(|l| {
+            let sea = l.features.iter().filter(|f| f.kind == GeomType::Polygon && l.str(f, "class") == Some("ocean"));
+            sea.map(|f| f.parts.iter().map(|r| r.iter().map(|p| local(*p, l.extent)).collect()).collect()).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+pub(crate) fn read_osm_buildings(frame: &Frame, tx: u32, ty: u32, layers: &[Layer], terrain: &Terrain, radius: f64, half: f64) -> Vec<Building> {
+    let local = tile_to_local(frame, tx, ty);
+    let mut out = Vec::new();
+    for l in layers.iter().filter(|l| l.name == "building") {
+        for f in l.features.iter().filter(|f| f.kind == GeomType::Polygon) {
+            // 부분별 입체 모형이 따로 있는 건물의 겉 윤곽은 건너뛴다
+            if l.truthy(f, "hide_3d") {
+                continue;
+            }
+            let h = l.num(f, "render_height").unwrap_or(DEFAULT_HEIGHT);
+            let low = l.num(f, "render_min_height").unwrap_or(0.0);
+            for rings in polygons(&f.parts, l.extent) {
+                let rings = rings.into_iter().map(|r| r.into_iter().map(|p| local(p, l.extent)).collect()).collect();
+                out.extend(make_building(rings, h, low, terrain, radius, half));
+            }
+        }
+    }
+    out
+}
+
+/// 지면 그림에 칠할 도형. to_unit은 (타일 안 좌표, extent)를 그림 좌표(0~1)로 바꾼다.
+pub(crate) fn read_ground(layers: &[Layer], to_unit: impl Fn([f64; 2], f64) -> [f32; 2]) -> Vec<GroundShape> {
+    let mut out = Vec::new();
+    for l in layers.iter().filter(|l| !matches!(l.name.as_str(), "building" | "poi" | "place")) {
+        for f in &l.features {
+            if let Some(code) = ground_code(l, f) {
+                let parts = f.parts.iter().map(|r| r.iter().map(|p| to_unit(*p, l.extent)).collect()).collect();
+                out.push(GroundShape { code, parts });
+            }
+        }
+    }
+    out
 }
 
 /// 고리를 타일 경계로 자르고 (바깥 + 구멍) 묶음으로 나눈다.
@@ -418,7 +435,7 @@ impl Scene {
     pub fn building_mesh(&self) -> Mesh {
         let mut m = Mesh::default();
         for (i, b) in self.buildings.iter().enumerate() {
-            m.add_building(i, b);
+            m.add_building(i as f32, b.seed(&self.frame), b);
         }
         m
     }

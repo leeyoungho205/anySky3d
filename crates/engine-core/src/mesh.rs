@@ -10,7 +10,7 @@ pub const ID_SKIRT: f32 = -2.0;
 #[derive(Clone, Copy, Debug)]
 pub struct Vertex {
     pub pos: [f32; 3],
-    /// xyz 법선(±127), w = 127이면 영역 바깥 여유 구역의 건물
+    /// xyz 법선(±127), w = 건물마다 다른 색과 창 불빛을 고르는 번호(0~127)
     pub nrm: [i8; 4],
     /// 벽: (벽을 따라간 거리 m, 땅에서 높이 m) · 지붕: (-1, 높이) · 땅: 지면 그림 좌표
     pub uv: [f32; 2],
@@ -18,11 +18,11 @@ pub struct Vertex {
 }
 
 impl Vertex {
-    pub fn new(p: [f64; 3], n: [f64; 3], uv: [f32; 2], id: f32, margin: bool) -> Self {
+    pub fn new(p: [f64; 3], n: [f64; 3], uv: [f32; 2], id: f32, seed: i8) -> Self {
         let q = |v: f64| (v * 127.0).round() as i8;
         Vertex {
             pos: [p[0] as f32, p[1] as f32, p[2] as f32],
-            nrm: [q(n[0]), q(n[1]), q(n[2]), if margin { 127 } else { 0 }],
+            nrm: [q(n[0]), q(n[1]), q(n[2]), seed],
             uv,
             id,
         }
@@ -43,9 +43,7 @@ impl Mesh {
         }
     }
 
-    pub fn add_building(&mut self, idx: usize, b: &Building) {
-        let id = idx as f32;
-        let margin = !b.inner;
+    pub fn add_building(&mut self, id: f32, seed: i8, b: &Building) {
         for ring in &b.rings {
             let mut along = 0.0;
             for i in 0..ring.len() {
@@ -60,7 +58,7 @@ impl Mesh {
                 for (c, s) in [(p, along), (q, along + len)] {
                     for y in [b.bottom, b.top] {
                         let uv = [s as f32, (y - b.ground) as f32];
-                        self.vertices.push(Vertex::new([c[0], y, c[1]], n, uv, id, margin));
+                        self.vertices.push(Vertex::new([c[0], y, c[1]], n, uv, id, seed));
                     }
                 }
                 let (a, at, c, ct) = (base, base + 1, base + 2, base + 3);
@@ -72,7 +70,7 @@ impl Mesh {
         let flat: Vec<[f64; 2]> = b.rings.iter().flatten().copied().collect();
         for p in &flat {
             let uv = [-1.0, (b.top - b.ground) as f32];
-            self.vertices.push(Vertex::new([p[0], b.top, p[1]], [0.0, 1.0, 0.0], uv, id, margin));
+            self.vertices.push(Vertex::new([p[0], b.top, p[1]], [0.0, 1.0, 0.0], uv, id, seed));
         }
         for t in b.roof.chunks_exact(3) {
             let (p, q, r) = (flat[t[0] as usize], flat[t[1] as usize], flat[t[2] as usize]);

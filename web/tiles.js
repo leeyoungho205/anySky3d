@@ -9,8 +9,7 @@ async function vectorUrl() {
 }
 
 async function get(url, signal) {
-  const timeout = AbortSignal.timeout(20000);
-  const r = await fetch(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  const r = await fetch(url, { signal: signal ?? AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r;
 }
@@ -28,46 +27,57 @@ async function sampleTile(name) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
+const Z = 14, KEEP = 90;
+const kept = new Map();
+
+/** 타일 하나의 바이트. 최근에 받은 것은 다시 받지 않는다. kind: vector, dem, far */
+export function tile(kind, [x, y], z = Z) {
+  const key = `${kind}/${z}/${x}/${y}`;
+  let p = kept.get(key);
+  kept.delete(key);
+  if (!p) {
+    p = (async () => {
+      const own = await sampleTile({ vector: `${x}-${y}.pbf`, dem: `${x}-${y}.png`, far: `far-${x}-${y}.png` }[kind]);
+      if (own) return own;
+      const url = kind === 'vector' ? fill(await vectorUrl(), z, [x, y]) : `${DEM}/${z}/${x}/${y}.png`;
+      return new Uint8Array(await (await get(url)).arrayBuffer());
+    })();
+    p.catch(() => { if (kept.get(key) === p) kept.delete(key); });
+  }
+  kept.set(key, p);
+  if (kept.size > KEEP) kept.delete(kept.keys().next().value);
+  return p;
+}
+
 /** 먼 산과 바다의 고도 타일. 받지 못한 것이 있으면 그 수를 돌려준다. */
 export async function loadFar(engine, signal) {
   const { z, tiles } = JSON.parse(engine.far_tiles());
+  const all = await Promise.allSettled(tiles.map((t) => tile('far', t, z)));
+  if (signal.aborted) return 0;
   let lost = 0;
-  await Promise.all(tiles.map(async ([x, y]) => {
-    try {
-      const raw = await sampleTile(`far-${x}-${y}.png`) ?? new Uint8Array(await (await get(`${DEM}/${z}/${x}/${y}.png`, signal)).arrayBuffer());
-      if (!signal.aborted) engine.add_far(x, y, raw);
-    } catch { lost++; }
-  }));
+  all.forEach((r, i) => { if (r.status === 'fulfilled') engine.add_far(...tiles[i], r.value); else lost++; });
   return lost;
 }
 
-/** 필요한 타일을 모두 받아 엔진에 넣는다. 지형이 빠지면 평지로 그리고 경고를 돌려준다. */
-export async function loadTiles(engine, need, onProgress, signal, { tolerant = false } = {}) {
+/** 장면에 필요한 타일을 모두 받는다. 돌려주는 값을 fillTiles로 엔진에 넣는다. */
+export async function loadTiles(need, onProgress, signal, { tolerant = false } = {}) {
   const total = need.vector.tiles.length + need.dem.tiles.length;
   let done = 0;
-  const load = async (kind, tile, url) => {
-    const ext = kind === 'dem' ? 'png' : 'pbf';
-    const data = (await sampleTile(`${tile[0]}-${tile[1]}.${ext}`))
-      ?? new Uint8Array(await (await get(await url(), signal)).arrayBuffer());
-    onProgress(++done, total);
-    return [tile, data];
-  };
-  const all = need.vector.tiles.map((t) => load('vector', t, async () => fill(await vectorUrl(), need.vector.z, t)));
+  const load = (kind, list) => list.map((t) => tile(kind, t).then((data) => { onProgress(++done, total); return [...t, data]; }));
+  const [v, d] = await Promise.all([Promise.allSettled(load('vector', need.vector.tiles)), Promise.allSettled(load('dem', need.dem.tiles))]);
+  signal.throwIfAborted();
+  const bad = v.find((r) => r.status === 'rejected'), got = (l) => l.filter((r) => r.status === 'fulfilled').map((r) => r.value);
   // 하늘 보기에서는 지도를 못 받아도 하늘은 보여 준다
-  let noMap = false;
-  const vector = tolerant ? Promise.allSettled(all).then((r) => { noMap = r.some((x) => x.status === 'rejected'); return r.filter((x) => x.value).map((x) => x.value); }) : Promise.all(all);
-  const dem = Promise.allSettled(need.dem.tiles.map((t) =>
-    load('dem', t, () => `${DEM}/${need.dem.z}/${t[0]}/${t[1]}.png`)));
-  const [v, d] = await Promise.all([vector, dem]);
-  signal?.throwIfAborted();
-  for (const [t, bytes] of v) engine.add_vector(t[0], t[1], bytes);
-  let missing = 0;
-  for (const r of d) {
-    if (r.status === 'fulfilled') engine.add_dem(r.value[0][0], r.value[0][1], r.value[1]);
-    else missing++;
-  }
-  if (noMap) return '지도 자료를 받지 못했습니다. 인터넷에 연결하면 이곳의 땅과 건물이 나옵니다.';
-  return missing ? '지형 자료를 받지 못해 평지로 표시합니다.' : '';
+  if (bad && !tolerant) throw bad.reason;
+  const flat = d.some((r) => r.status === 'rejected');
+  return {
+    vector: got(v), dem: got(d), flat,
+    warn: bad ? '지도 자료를 받지 못했습니다. 인터넷에 연결하면 이곳의 땅과 건물이 나옵니다.' : flat ? '지형 자료를 받지 못해 평지로 표시합니다.' : '',
+  };
+}
+export function fillTiles(engine, { vector, dem }) {
+  for (const t of vector) engine.add_vector(...t);
+  for (const t of dem) engine.add_dem(...t);
 }
 
 /** 장소 검색 (Nominatim). 이용 규칙에 따라 엔터를 눌렀을 때만 한 번 부른다. */

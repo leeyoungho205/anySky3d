@@ -192,9 +192,15 @@ void main(){
 
 pub const FAR_VS: &str = r#"
 layout(location=0) in vec3 aPos; layout(location=1) in vec4 aNrm; layout(location=2) in vec2 aUv;
-uniform mat4 uVP;
+uniform mat4 uVP; uniform vec2 uOff; uniform float uNear;
 out vec3 vPos, vN; out vec2 vUv;
-void main(){ vPos = aPos; vN = aNrm.xyz; vUv = aUv; gl_Position = uVP * vec4(aPos, 1.0); }"#;
+void main(){
+  vec3 p = aPos;
+  p.xz += uOff;
+  // 가까운 땅이 따로 그려지는 자리는 땅속으로 내린다
+  if (max(abs(p.x), abs(p.z)) < uNear) p.y -= 500.0;
+  vPos = p; vN = aNrm.xyz; vUv = aUv; gl_Position = uVP * vec4(p, 1.0);
+}"#;
 
 /// 바다와 땅의 색. 가까운 땅도 같은 함수를 써서 이음새를 줄인다.
 pub const SURFACE: &str = r#"

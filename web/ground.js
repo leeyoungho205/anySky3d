@@ -7,16 +7,19 @@ const LINE = {
   11: ['#a4c8e4', 6], 21: ['#f4f1ea', 2], 22: ['#ffffff', 4], 23: ['#ffffff', 7.5], 24: ['#fdf6e3', 15], 25: ['#f9e6b8', 19], 26: ['#a9a9ad', 3],
 };
 
-export function paintGround(engine, half, size) {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = size;
+/** src: 도형을 가진 엔진이나 조각. canvas를 주지 않으면 새로 만든다. */
+export function paintGround(src, half, size, canvas) {
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+  }
   const g = canvas.getContext('2d');
   g.fillStyle = '#e3e0d8';
   g.fillRect(0, 0, size, size);
   g.lineCap = g.lineJoin = 'round';
   const px = size / (2 * half);
-  const idx = engine.ground_index();
-  const pts = engine.ground_points();
+  const idx = src.ground_index();
+  const pts = src.ground_points();
   const lines = [];
   for (let i = 0, p = 0; i < idx.length;) {
     const code = idx[i++], parts = idx[i++];

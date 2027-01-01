@@ -25,6 +25,19 @@ const ready = (p) => p.waitForFunction(() => (document.querySelector('#clock-tim
 const map = '#v=map&at=37.5235,126.9255';
 const dawn = '#v=sun&at=37.69183,129.0331&d=2027-01-01';
 const text = (p, s) => p.textContent(s);
+const at = (p) => p.url().match(/at=([\d.]+),([\d.]+)/).slice(1).map(Number);
+const CLIP = { x: 300, y: 120, width: 800, height: 330 };
+/** 두 화면에서 눈에 띄게 달라진 점의 비율. 글자가 새로 붙는 정도는 작다 */
+const differ = (p, a, b) => p.evaluate(async (list) => {
+  const px = await Promise.all(list.map(async (s) => {
+    const i = await createImageBitmap(await (await fetch(`data:image/png;base64,${s}`)).blob()), c = new OffscreenCanvas(200, 82).getContext('2d');
+    c.drawImage(i, 0, 0, 200, 82);
+    return c.getImageData(0, 0, 200, 82).data;
+  }));
+  let n = 0;
+  for (let i = 0; i < px[0].length; i += 4) if (Math.abs(px[0][i] - px[1][i]) + Math.abs(px[0][i + 1] - px[1][i + 1]) > 50) n++;
+  return n / (px[0].length / 4);
+}, [a.toString('base64'), b.toString('base64')]);
 const near = '#at=37.5235,126.9255&r=600&d=2026-12-22&t=840&cam=320,40,520,60,0';
 /** 화면 가운데 픽셀들의 색 종류 수: 빈 화면이 아닌지 확인 */
 const colors = (p) => p.evaluate(async () => {
@@ -124,6 +137,94 @@ const tests = {
     await p.click('#results button');
     await p.waitForFunction(() => /불러오지 못했습니다/.test(document.querySelector('#toast').textContent));
     assert.ok(await colors(p) > 200);
+    return p;
+  },
+  async '지도를 끌면 멈춤 없이 이어지고 정밀한 장면이 그 자리로 따라온다'() {
+    const p = await open('#v=map&at=37.5235,126.9255&r=300&d=2026-12-22&t=840&cam=0,50,700,0,0');
+    await p.evaluate(() => { window.covered = 0; new MutationObserver(() => { if (!document.querySelector('#busy').hidden) covered++; }).observe(document.querySelector('#busy'), { attributes: true }); });
+    const [lat0, lon0] = at(p), before = await text(p, '#labels');
+    await p.waitForTimeout(1500); // 둘레 조각
+    await p.mouse.move(900, 300); await p.mouse.down();
+    for (let i = 1; i <= 10; i++) await p.mouse.move(900 - i * 60, 300);
+    // 누르고 있는 동안에는 장면을 바꾸지 않는다
+    await p.waitForTimeout(700);
+    assert.deepEqual(at(p), [lat0, lon0]);
+    const held = await p.screenshot({ clip: CLIP });
+    await p.mouse.up();
+    await p.waitForFunction((lon) => +location.hash.match(/at=[\d.]+,([\d.]+)/)[1] > lon + 0.002, lon0);
+    const moved = await p.screenshot({ clip: CLIP });
+    assert.ok(await differ(p, held, moved) < 0.12, '장면이 바뀌어도 보던 화면이 이어져야 한다');
+    // 옮긴 거리만큼만 가운데가 바뀌고, 시각과 각도는 그대로다
+    const cam = p.url().match(/cam=([^&]+)/)[1].split(',').map(Number);
+    assert.ok(Math.abs(cam[3]) < 5 && Math.abs(cam[4]) < 5, cam.join());
+    assert.match(p.url(), /t=840.*cam=0\.0,50\.0,700,/);
+    assert.equal(await p.evaluate(() => covered), 0);
+    assert.notEqual(await text(p, '#labels'), before);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '둘레의 먼 건물을 눌러도 그곳이 세워지며 보고서가 나온다'() {
+    const p = await open('#v=map&at=37.5235,126.9255&r=300&d=2026-12-22&t=840&cam=30,40,1700,0,0');
+    await p.waitForTimeout(2000);
+    await p.evaluate(() => document.querySelector('#toast').hidden = true);
+    let hit = false;
+    for (const [x, y] of [[330, 180], [420, 150], [520, 130], [250, 240]]) {
+      await p.mouse.click(x, y);
+      await p.waitForTimeout(1200);
+      if (await p.isVisible('#card')) { hit = /m 건물/.test(await text(p, '#card')) || hit; if (hit) break; }
+    }
+    assert.ok(hit);
+    assert.notDeepEqual(at(p), [37.5235, 126.9255]);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '바꿔 본 층수와 고른 건물은 지도를 옮겨도 남는다'() {
+    const p = await open('#v=map&at=37.5235,126.9255&r=300&d=2026-12-22&t=840&cam=320,40,520,60,0');
+    await p.mouse.click(700, 420);
+    await p.waitForSelector('#card h2');
+    await p.$eval('#floors-range', (e) => { e.value = 3; e.dispatchEvent(new Event('change')); });
+    const name = await text(p, '#card h2');
+    await p.focus('#gl');
+    for (let i = 0; i < 8; i++) await p.keyboard.press('ArrowRight');
+    await p.waitForFunction(() => !/at=37\.52350,126\.92550/.test(location.hash));
+    assert.equal(await text(p, '#card h2'), name);
+    assert.match(name, /약 3층/);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '하늘 보기에서 걸어가면 땅이 이어지고 시각과 방향은 그대로다'() {
+    const p = await open('#v=sun&at=37.5235,126.9255&r=300&d=2027-01-01&t=480&look=45,5,60');
+    await p.waitForTimeout(1500);
+    await p.focus('#gl');
+    await p.keyboard.down('ArrowUp');
+    await p.waitForFunction(() => !/at=37\.52350,126\.92550/.test(location.hash), null, { timeout: 30000 });
+    await p.keyboard.up('ArrowUp');
+    await p.waitForTimeout(900);
+    const [lat, lon] = at(p);
+    assert.ok(lat > 37.5235 && lon > 126.9255, `${lat},${lon}`);
+    assert.match(p.url(), /t=480&look=45\.0,5\.0,60\.0/);
+    assert.match(await text(p, '#info-body'), /이 자리에서 보이는 때/);
+    // 땅을 누르면 그리로 간다
+    const was = p.url();
+    await p.mouse.click(760, 470);
+    await p.waitForFunction((u) => location.href !== u, was);
+    // 지도로 바꾸면 걸어온 곳이 가운데다
+    const e = (p.url().match(/eye=([^&]+)/)?.[1] ?? '0,0').split(',').map(Number);
+    await p.click('[data-go=map]');
+    await p.waitForFunction(() => /v=map/.test(location.hash));
+    const c = p.url().match(/cam=([^&]+)/)[1].split(',').map(Number);
+    assert.ok(Math.hypot(c[3] - e[0], c[4] - e[1]) < 3, `${c} / ${e}`);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '인터넷이 끊긴 곳에서는 지도 끝에서 멈춘다'() {
+    const p = await open('#v=map&at=37.5235,126.9255&r=300&d=2026-12-22&t=840&cam=0,50,700,0,0');
+    await p.waitForTimeout(1500);
+    await p.focus('#gl');
+    for (let i = 0; i < 150; i++) await p.keyboard.press('ArrowRight');
+    await p.waitForFunction(() => /이 앞의 지도를 받지 못했습니다/.test(document.querySelector('#toast').textContent));
+    assert.ok(await colors(p) > 100, '빈 화면으로 나가지 않는다');
+    assert.deepEqual(p.errors, []);
     return p;
   },
   async '휴대폰 화면에서 넘치거나 가리지 않는다'() {

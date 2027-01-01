@@ -25,6 +25,8 @@ pub fn far_tiles(frame: &Frame) -> Vec<(u32, u32)> {
 
 /// 중심에서 부챗살처럼 뻗은 격자의 해발 높이
 pub struct FarTerrain {
+    /// 부챗살의 가운데
+    pub frame: Frame,
     dist: Vec<f64>,
     h: Vec<f32>,
 }
@@ -50,7 +52,7 @@ impl FarTerrain {
                     .fold(0.0, f32::max);
             }
         }
-        FarTerrain { dist, h }
+        FarTerrain { frame: *frame, dist, h }
     }
 
     fn pos(&self, r: usize, a: usize) -> [f64; 3] {
@@ -71,7 +73,7 @@ impl FarTerrain {
                 let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
                 let n = crate::camera::norm(crate::camera::cross(sub(q, e), sub(s, w)));
                 let n = if n[1] < 0.0 { n.map(|v| -v) } else { n };
-                m.vertices.push(Vertex::new(p, n, [self.h[r * AZ + a], self.dist[r] as f32], ID_TERRAIN, false));
+                m.vertices.push(Vertex::new(p, n, [self.h[r * AZ + a], self.dist[r] as f32], ID_TERRAIN, 0));
             }
         }
         for r in 0..RINGS - 1 {
@@ -95,12 +97,23 @@ impl Skyline {
         Skyline(vec![0.0; BINS])
     }
 
-    pub fn new(eye: [f64; 3], scene: Option<&Scene>, far: Option<&FarTerrain>) -> Self {
+    /// roofs: 장면 둘레 지도 조각의 지붕 윤곽. (높이, 점 수, 점 x·z…)의 반복과 그 조각의 위치
+    pub fn new(eye: [f64; 3], scene: Option<&Scene>, far: Option<&FarTerrain>, roofs: &[([f64; 2], &[f32])]) -> Self {
         let mut s = Skyline(vec![-3.0; BINS]);
         if let Some(f) = far {
+            // 먼 지형의 가운데는 걸어온 만큼 어긋나 있다. 정밀한 장면이 맡은 자리는 뺀다.
+            let (o, half) = scene.map_or(([0.0; 2], 0.0), |s| (s.frame.to_local(f.frame.lon0, f.frame.lat0), s.half));
+            let at = |r: usize, a: usize| {
+                let p = f.pos(r, a);
+                [p[0] + o[0], p[1], p[2] + o[1]]
+            };
+            let near = |p: [f64; 3]| p[0].abs().max(p[2].abs()) < half;
             for r in 0..RINGS {
                 for a in 0..AZ {
-                    s.edge(eye, f.pos(r, a), f.pos(r, a + 1));
+                    let (p, q) = (at(r, a), at(r, a + 1));
+                    if !near(p) && !near(q) {
+                        s.edge(eye, p, q);
+                    }
                 }
             }
         } else {
@@ -129,6 +142,22 @@ impl Skyline {
                         s.edge(eye, [a[0], b.top, a[1]], [c[0], b.top, c[1]]);
                     }
                 }
+            }
+        }
+        let half = scene.map_or(0.0, |s| s.half);
+        for (o, list) in roofs {
+            let mut i = 0;
+            while i + 1 < list.len() {
+                let (top, n) = (list[i] as f64, list[i + 1] as usize);
+                let at = |k: usize| [list[i + 2 + k * 2] as f64 + o[0], top, list[i + 3 + k * 2] as f64 + o[1]];
+                // 장면 안의 건물은 위에서 이미 보았다
+                let (lo, hi) = (0..n).map(at).fold(([f64::MAX; 2], [f64::MIN; 2]), |(l, h), p| ([l[0].min(p[0]), l[1].min(p[2])], [h[0].max(p[0]), h[1].max(p[2])]));
+                if ((lo[0] + hi[0]) / 2.0).abs().max(((lo[1] + hi[1]) / 2.0).abs()) > half {
+                    for k in 0..n {
+                        s.edge(eye, at(k), at((k + 1) % n));
+                    }
+                }
+                i += 2 + n * 2;
             }
         }
         s

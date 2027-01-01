@@ -1,5 +1,7 @@
 // 마우스·손가락·키보드 조작. 지도 앱과 같은 방식(끌면 이동)을 따른다.
 export function bindGestures(el, h) {
+  // 손가락이 닿아 있는 동안에는 무거운 일을 미룬다
+  h.held = () => pts.size > 0;
   const pts = new Map();
   let start = null, moved = false, rotate = false;
   const xy = (e) => ({ x: e.clientX, y: e.clientY });
@@ -53,7 +55,8 @@ export function bindGestures(el, h) {
   }, { passive: false });
 
   const keys = {
-    ArrowLeft: () => h.pan(0.05, 0), ArrowRight: () => h.pan(-0.05, 0), ArrowUp: () => h.pan(0, 0.05), ArrowDown: () => h.pan(0, -0.05),
+    ArrowLeft: () => h.arrow(-1, 0), ArrowRight: () => h.arrow(1, 0), ArrowUp: () => h.arrow(0, 1), ArrowDown: () => h.arrow(0, -1),
+    w: () => h.arrow(0, 1), s: () => h.arrow(0, -1), a: () => h.arrow(-1, 0), d: () => h.arrow(1, 0),
     '+': () => h.zoom(0.88), '=': () => h.zoom(0.88), '-': () => h.zoom(1.14),
     q: () => h.orbit(-8, 0), e: () => h.orbit(8, 0), r: () => h.orbit(0, 5), f: () => h.orbit(0, -5),
   };
@@ -61,4 +64,6 @@ export function bindGestures(el, h) {
     const f = keys[e.key] ?? keys[e.key.toLowerCase()];
     if (f && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); f(); }
   });
+  el.addEventListener('keyup', () => h.release());
+  el.addEventListener('blur', () => h.release());
 }

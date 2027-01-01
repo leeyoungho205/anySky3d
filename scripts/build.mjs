@@ -24,10 +24,11 @@ binaryen.setShrinkLevel(1);
 mod.optimize();
 const wasm = Buffer.from(mod.emitBinary());
 
-const js = await build({
-  entryPoints: [at('web/main.js')], bundle: true, minify: true, format: 'iife', write: false, target: 'es2022',
+const bundle = async (file) => (await build({
+  entryPoints: [at(file)], bundle: true, minify: true, format: 'iife', write: false, target: 'es2022',
   define: { 'import.meta.url': '""' },
-});
+})).outputFiles[0].text;
+const [js, worker] = await Promise.all([bundle('web/main.js'), bundle('web/worker.js')]);
 const css = await build({ entryPoints: [at('web/style.css')], minify: true, write: false });
 
 const sample = {};
@@ -40,7 +41,7 @@ if (existsSync(at('data/sample'))) {
 const safe = (s) => s.replaceAll('</script', '<\\/script');
 const html = readFileSync(at('web/index.html'), 'utf8')
   .replace('<!--STYLE-->', () => `<style>${css.outputFiles[0].text}</style>`)
-  .replace('<!--SCRIPT-->', () => `<script>BYEOT_WASM=${JSON.stringify(wasm.toString('base64'))};BYEOT_SAMPLE=${JSON.stringify(sample)}</script>\n<script>${safe(js.outputFiles[0].text)}</script>`);
+  .replace('<!--SCRIPT-->', () => `<script>BYEOT_WASM=${JSON.stringify(wasm.toString('base64'))};BYEOT_SAMPLE=${JSON.stringify(sample)};BYEOT_WORKER=${safe(JSON.stringify(worker))}</script>\n<script>${safe(js)}</script>`);
 writeFileSync(at('index.html'), html);
 const kb = (n) => `${Math.round(n / 1024)} KB`;
 console.log(`WASM ${kb(wasm.length)} (gzip ${kb(gzipSync(wasm).length)}), index.html ${kb(html.length)} (gzip ${kb(gzipSync(html).length)})`);

@@ -113,13 +113,13 @@ fn skyline_follows_buildings_and_far_horizon() {
     let b = make_building(vec![vec![[100.0, -50.0], [120.0, -50.0], [120.0, 50.0], [100.0, 50.0]]], 50.0, 0.0, &t, 300.0, 600.0).unwrap();
     let s = Scene::from_buildings(Frame::new(37.5, 127.0), 300.0, t, vec![b]);
     let eye = [0.0, 1.6, 0.0];
-    let k = Skyline::new(eye, Some(&s), None);
+    let k = Skyline::new(eye, Some(&s), None, &[]);
     let want = (48.4f64 / 100.0).atan().to_degrees();
     assert!((k.at(90.0) - want).abs() < 0.3, "{} {want}", k.at(90.0));
     assert!(k.at(270.0).abs() < 0.3, "{}", k.at(270.0));
     // 타일이 없으면 먼 곳은 바다: 높은 곳에 설수록 지평선이 내려간다
     let sea = FarTerrain::new(&frame, &Default::default());
-    let dip = Skyline::new([0.0, 300.0, 0.0], None, Some(&sea)).at(45.0);
+    let dip = Skyline::new([0.0, 300.0, 0.0], None, Some(&sea), &[]).at(45.0);
     assert!((-1.1..-0.4).contains(&dip), "{dip}");
     // 어두울수록, 달이 없을수록 어두운 별까지 보인다
     assert!(limiting_magnitude(-20.0, 0.0, -10.0) > 5.5 && limiting_magnitude(10.0, 0.0, -10.0) < -2.0);
