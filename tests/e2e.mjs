@@ -1,0 +1,259 @@
+// 브라우저 시험: npm run build 뒤에 node tests/e2e.mjs
+// 인터넷을 막고 앱에 든 예시 구역만으로 돌린다. Playwright가 전역에 있어야 한다.
+import { createRequire } from 'node:module';
+import { execSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const require = createRequire(import.meta.url);
+let pw;
+try { pw = require('playwright'); } catch { pw = require(`${execSync('npm root -g').toString().trim()}/playwright`); }
+const URL_ = new URL('../index.html', import.meta.url).href;
+const browser = await pw.chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+
+async function open(hash = '', opt = {}) {
+  const ctx = await browser.newContext({ locale: 'ko-KR', viewport: { width: 1280, height: 800 }, acceptDownloads: true, ...opt });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
+  page.errors = [];
+  page.on('pageerror', (e) => page.errors.push(e.message));
+  await page.route(/^https?:/, (r) => r.abort());
+  await page.goto(URL_ + hash);
+  await ready(page);
+  return page;
+}
+const ready = (p) => p.waitForFunction(() => (document.querySelector('#clock-time').textContent || document.querySelector('#sky-clock').textContent) && document.querySelector('#busy').hidden, null, { timeout: 40000 });
+const map = '#v=map&at=37.5235,126.9255';
+const dawn = '#v=sun&at=37.69183,129.0331&d=2027-01-01';
+const text = (p, s) => p.textContent(s);
+const near = '#at=37.5235,126.9255&r=600&d=2026-12-22&t=840&cam=320,40,520,60,0';
+/** 화면 가운데 픽셀들의 색 종류 수: 빈 화면이 아닌지 확인 */
+const colors = (p) => p.evaluate(async () => {
+  await new Promise(requestAnimationFrame);
+  const src = document.querySelector('#gl'), c = document.createElement('canvas');
+  c.width = c.height = 64;
+  return new Promise((r) => {
+    dispatchEvent(new Event('resize'));
+    document.querySelector('#north').click();
+    requestAnimationFrame(() => { c.getContext('2d').drawImage(src, 0, 0, 64, 64); r(new Set(new Uint32Array(c.getContext('2d').getImageData(0, 0, 64, 64).data.buffer)).size); });
+  });
+});
+
+const tests = {
+  async '이름 검색은 주소로 열면 되고, 파일로 열면 이유를 알려 준다'() {
+    const f = await open();
+    await f.fill('#q', '해운대'); await f.press('#q', 'Enter');
+    await f.waitForSelector('#results p');
+    assert.match(await f.textContent('#results'), /파일로 바로 열면.*좌표/);
+    await f.context().close();
+    const ctx = await browser.newContext({ locale: 'ko-KR' }), p = await ctx.newPage();
+    await p.route(/^https?:/, (r) => {
+      const u = new URL(r.request().url());
+      if (u.hostname === 'byeot.test') return r.fulfill({ contentType: 'text/html; charset=utf-8', body: readFileSync(new URL('../index.html', import.meta.url)) });
+      if (u.hostname === 'nominatim.openstreetmap.org') return r.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: [
+        { name: '강남역 정류장', display_name: '강남역 정류장, 서울', category: 'highway', lat: '37.1', lon: '127.1' },
+        { name: '강남', display_name: '강남, 서울', category: 'railway', lat: '37.2', lon: '127.2' }] });
+      return r.abort();
+    });
+    await p.goto('http://byeot.test/'); await ready(p);
+    await p.fill('#q', '강남역'); await p.press('#q', 'Enter');
+    await p.waitForSelector('#results button');
+    assert.match((await p.$$eval('#results button', (b) => b.map((x) => x.innerText)))[0], /^강남\s/);
+    await p.route(/nominatim/, (r) => r.abort());
+    await p.press('#q', 'Enter');
+    await p.waitForFunction(() => /연결하지 못했습니다/.test(document.querySelector('#results').textContent));
+    return p;
+  },
+  async '인터넷 없이 예시 구역이 열리고 3D가 그려진다'() {
+    const p = await open(map);
+    assert.ok(await colors(p) > 200);
+    assert.match(await p.textContent('#labels'), /여의도/);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '건물을 누르면 보고서가 나오고 층수를 바꾸면 값이 바뀐다'() {
+    const p = await open(near);
+    await p.mouse.click(700, 420);
+    await p.waitForSelector('#card h2');
+    const before = await p.textContent('#card h2');
+    assert.match(before, /^\d+ m 건물, 약 \d+층$/);
+    assert.doesNotMatch(await p.textContent('#card'), /false|undefined|NaN|null/);
+    await p.$eval('#floors-range', (e) => { e.value = 3; e.dispatchEvent(new Event('change')); });
+    assert.match(await p.textContent('#card h2'), /약 3층/);
+    await p.click('text=원래 높이로');
+    assert.equal(await p.textContent('#card h2'), before);
+    await p.keyboard.press('Escape');
+    assert.ok(await p.isHidden('#card'));
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '하지에는 동지보다 해가 많이 든다'() {
+    const p = await open(`${near}&heat=1`);
+    const share = async () => +(await p.textContent('#heat-note')).match(/(\d+)%/)[1];
+    const winter = await share();
+    await p.click('[data-day="06-21"]');
+    await p.waitForFunction(() => document.querySelector('#heat-note').textContent.startsWith('6월'));
+    const summer = await share();
+    assert.ok(winter > 5 && summer > winter + 20, `${winter}% → ${summer}%`);
+    return p;
+  },
+  async '링크로 열면 날짜, 시각, 시점이 그대로다'() {
+    const p = await open('#at=37.52350,126.92550&r=500&d=2026-06-21&t=1000&cam=77.0,33.0,900,50,-20');
+    assert.equal(await p.textContent('#clock-time'), '16:40');
+    assert.equal(await p.inputValue('#date'), '2026-06-21');
+    assert.match(p.url(), /r=500.*d=2026-06-21.*t=1000.*cam=77\.0,33\.0,900,50,-20/);
+    return p;
+  },
+  async 'GLB를 저장한다'() {
+    const p = await open(map);
+    await p.click('summary[aria-label="저장과 공유"]');
+    const [d] = await Promise.all([p.waitForEvent('download'), p.click('#save-glb')]);
+    const f = readFileSync(await d.path());
+    assert.equal(f.subarray(0, 4).toString(), 'glTF');
+    assert.equal(f.readUInt32LE(8), f.length);
+    if (process.env.GLB_OUT) await d.saveAs(process.env.GLB_OUT);
+    return p;
+  },
+  async '끊긴 인터넷과 잘못된 입력을 알려 준다'() {
+    const p = await open(map);
+    await p.fill('#q', '35.68, 139.76'); // 도쿄
+    await p.press('#q', 'Enter');
+    await p.click('#results button');
+    assert.match(await p.textContent('#toast'), /한국 안에서만/);
+    await p.fill('#q', '35.1796, 129.0756'); // 부산: 타일을 못 받아도 지금 지도는 남는다
+    await p.press('#q', 'Enter');
+    await p.click('#results button');
+    await p.waitForFunction(() => /불러오지 못했습니다/.test(document.querySelector('#toast').textContent));
+    assert.ok(await colors(p) > 200);
+    return p;
+  },
+  async '휴대폰 화면에서 넘치거나 가리지 않는다'() {
+    const p = await open(map, { ...pw.devices['iPhone 14'] });
+    await p.touchscreen.tap(195, 330);
+    await p.waitForSelector('#card h2');
+    const box = await p.evaluate(() => {
+      const r = (s) => document.querySelector(s).getBoundingClientRect();
+      const date = r('#date'), dock = r('#dock'), card = r('#card'), tools = r('#tools');
+      return { wide: document.documentElement.scrollWidth <= innerWidth, date: date.right <= dock.right - 8, stack: card.bottom <= dock.top && tools.bottom <= card.top };
+    });
+    assert.deepEqual(box, { wide: true, date: true, stack: true });
+    return p;
+  },
+  async '첫 화면은 인터넷 없이 열리는 정동진 해돋이다'() {
+    const p = await open();
+    assert.match(await text(p, '#info summary'), /^해돋이 0[4-7]:\d\d/);
+    assert.match(p.url(), /v=sun&at=37\.69183,129\.03310/);
+    await p.goto('about:blank'); await p.goto(URL_ + dawn); await ready(p);
+    assert.match(await text(p, '#info summary'), /^해돋이 07:39동남동쪽 119°/);
+    await p.waitForFunction(() => !/먼 산/.test(document.querySelector('#info-body').textContent));
+    assert.ok(await colors(p) > 100);
+    await p.click('text=해넘이');
+    assert.match(await text(p, '#info summary'), /^해넘이 17:1\d서남서쪽/);
+    await p.click('[data-day="06-21"]');
+    assert.match(await text(p, '#info summary'), /^해넘이 19:4\d서북서쪽/);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '달 모양이 음력 날짜를 따라 바뀐다'() {
+    const p = await open(dawn.replace('sun', 'moon'));
+    const n = await p.locator('#moon-strip button').count();
+    assert.ok(n === 29 || n === 30, `${n}일`);
+    const see = async (day) => { await p.click(`#moon-strip button[aria-label^="음력 ${day}일"]`); return text(p, '#info summary'); };
+    assert.match(await see(9), /상현달.*음력 11월 9일/);
+    assert.match(await see(15), /보름달.*음력 11월 15일, (99|100)%/);
+    assert.match(await text(p, '#info-body'), /가장 높은 때(다음 날 )?\d\d:\d\d, \d+°지는 때다음 날/);
+    assert.match(await see(23), /하현달/);
+    assert.doesNotMatch(await text(p, '#info-body'), /undefined|NaN|null/);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '별의 일주: 방향, 궤적 길이, 낮에 별 보기'() {
+    const p = await open(dawn.replace('sun', 'star'));
+    assert.match(await text(p, '#info summary'), /북쪽 하늘북극성 높이 37\.7°/);
+    assert.match(await text(p, '#sky-labels'), /북극성/);
+    await p.selectOption('#trail', '4');
+    assert.match(await text(p, '#info-body'), /그려진 궤적\d시간/);
+    await p.click('[data-face="180"]');
+    assert.match(await text(p, '#info summary'), /^남쪽 하늘/);
+    await p.$eval('#sky-time', (e) => { e.value = 970; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); });
+    assert.match(await text(p, '#info-body'), /하늘이 밝아 별이 보이지 않습니다/);
+    await p.click('text=대기를 걷어 낮에도 별 보기');
+    assert.doesNotMatch(await text(p, '#info-body'), /별이 보이지 않습니다/);
+    await p.click('#sky-play');
+    const t = await text(p, '#sky-clock');
+    await p.waitForFunction((v) => document.querySelector('#sky-clock').textContent !== v, t);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '하늘 링크로 열면 장소, 시각, 시선이 그대로다'() {
+    const p = await open('#v=star&at=37.52350,126.92550&d=2026-08-12&t=1500&look=45.0,40.0,60.0&x=circles.tr8&eye=30,-20');
+    assert.equal(await text(p, '#sky-clock'), '01:00');
+    assert.match(await text(p, '#sky-day'), /2026\. 8\. 13/);
+    assert.equal(await p.inputValue('#trail'), '8');
+    await p.click('[data-go=map]');
+    assert.ok(await p.isVisible('#clock-time') && await p.isHidden('#sky-clock'));
+    await p.click('[data-go=star]');
+    assert.match(p.url(), /v=star.*d=2026-08-12.*eye=30,-20/);
+    return p;
+  },
+  async '자료를 못 받는 곳에서도 하늘은 볼 수 있다'() {
+    const p = await open(dawn);
+    await p.fill('#q', '33.45888, 126.94081'); await p.press('#q', 'Enter');
+    await p.click('#results button');
+    await p.waitForFunction(() => /at=33\.45888/.test(location.hash) && document.querySelector('#busy').hidden);
+    assert.match(await text(p, '#info summary'), /^해돋이 07:3\d/);
+    await p.waitForFunction(() => /먼 산 자료를 받지 못해/.test(document.querySelector('#info-body').textContent));
+    await p.fill('#q', ''); await p.click('#top strong, #top h1').catch(() => {}); await p.focus('#search button'); await p.focus('#q');
+    assert.match(await text(p, '#results'), /간절곶/);
+    return p;
+  },
+  async 'V-World 키를 넣으면 건축물대장 높이로 세운다 (흉내 낸 응답)'() {
+    const p = await open(`${map}&d=2026-12-22&t=720&cam=0,80,300,0,0`);
+    const asked = [];
+    await p.route(/api\.vworld\.kr/, (r) => {
+      const u = new URL(r.request().url()), cb = u.searchParams.get('callback'); asked.push(u);
+      const [x, y, d] = [126.9255, 37.5235, 0.0003], ring = [[x - d, y - d], [x + d, y - d], [x + d, y + d], [x - d, y + d], [x - d, y - d]];
+      const features = [{ type: 'Feature', geometry: { type: 'MultiPolygon', coordinates: [[ring]] }, properties: { height: '66', grnd_flr: '20', bld_nm: '시험' } }];
+      return r.fulfill({ contentType: 'application/javascript', body: `${cb}(${JSON.stringify({ response: { status: 'OK', page: { total: '1' }, result: { featureCollection: { features } } } })})` });
+    });
+    await p.click('summary[aria-label="공공데이터 연결"]');
+    await p.fill('#vkey', 'TEST-KEY'); await p.press('#vkey', 'Enter');
+    await p.waitForFunction(() => /건물 1채/.test(document.querySelector('#vstate').textContent) && document.querySelector('#busy').hidden);
+    assert.equal(asked[0].searchParams.get('data'), 'LT_C_BLDGINFO');
+    assert.ok(!p.url().includes('TEST-KEY'), '공유 주소에 키가 들어가면 안 된다');
+    await p.keyboard.press('Escape'); await p.mouse.click(640, 400);
+    await p.waitForSelector('#card h2');
+    assert.match(await text(p, '#card h2'), /^66 m 건물/);
+    await p.click('text=옥상에서 하늘 보기');
+    assert.match(p.url(), /v=sun/);
+    assert.match(await text(p, '#info summary'), /^해돋이 07:4\d/);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '휴대폰에서 하늘 화면이 넘치지 않는다'() {
+    const p = await open(dawn, { ...pw.devices['iPhone 14'] });
+    for (const go of ['sun', 'moon', 'star']) {
+      await p.click(`[data-go=${go}]`);
+      const r = await p.evaluate(() => {
+        const r = (s) => document.querySelector(s).getBoundingClientRect(), dock = r('#dock'), info = r('#info');
+        const out = [...document.querySelectorAll('#dock button,#dock select,#dock input')].filter((e) => e.offsetParent && !e.closest('#moon-strip') && e.getBoundingClientRect().right > dock.right + 1).map((e) => e.outerHTML.slice(0, 60));
+        return { wide: document.documentElement.scrollWidth <= innerWidth, stack: info.bottom <= dock.top, out };
+      });
+      assert.deepEqual(r, { wide: true, stack: true, out: [] }, go);
+    }
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+};
+
+// 그래픽 카드 없이 그리므로 한꺼번에 다 열지 않고 네 개씩 돌린다
+const only = process.argv[2]; // 이름 일부를 주면 그 시험만
+const queue = Object.entries(tests).filter(([n]) => !only || new RegExp(only).test(n)), results = [];
+await Promise.all(Array.from({ length: 4 }, async () => {
+  for (let t; (t = queue.shift());) {
+    const [name, f] = t;
+    try { const p = await f(); await p.context().close(); results.push([name]); } catch (e) { results.push([name, e]); }
+  }
+}));
+for (const [name, e] of results) console.log(e ? `✗ ${name}\n  ${e.message}` : `✓ ${name}`);
+await browser.close();
+process.exit(results.some((r) => r[1]) ? 1 : 0);

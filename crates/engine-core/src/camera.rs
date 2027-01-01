@@ -1,0 +1,163 @@
+//! 궤도 카메라와 4×4 행렬 (열 우선).
+
+pub type Mat4 = [f32; 16];
+
+pub fn mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    let mut o = [0.0; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            o[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
+        }
+    }
+    o
+}
+
+pub fn to_f32(m: &[f64; 16]) -> Mat4 {
+    m.map(|v| v as f32)
+}
+
+pub fn norm(v: [f64; 3]) -> [f64; 3] {
+    let l = dot(v, v).sqrt().max(1e-12);
+    [v[0] / l, v[1] / l, v[2] / l]
+}
+pub fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// 오른쪽·위·뒤 축과 눈 위치로 만드는 보기 행렬
+pub fn view(r: [f64; 3], u: [f64; 3], b: [f64; 3], eye: [f64; 3]) -> [f64; 16] {
+    [
+        r[0], u[0], b[0], 0.0, r[1], u[1], b[1], 0.0, r[2], u[2], b[2], 0.0,
+        -dot(r, eye), -dot(u, eye), -dot(b, eye), 1.0,
+    ]
+}
+
+/// 땅에 서서 하늘을 보는 눈
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub eye: [f64; 3],
+    /// 화면 짧은 쪽의 시야각(°)
+    pub fov: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Camera {
+    /// 있으면 궤도 대신 이 자리에서 본다. 이때 pitch는 올려다보는 각도의 음수다.
+    pub look: Option<Look>,
+    pub target: [f64; 3],
+    /// 바라보는 방위(°, 북 0, 동 90)
+    pub yaw: f64,
+    /// 내려다보는 각도(°, 90 = 바로 위)
+    pub pitch: f64,
+    pub dist: f64,
+    pub aspect: f64,
+}
+
+const FOV: f64 = 35.0;
+
+impl Camera {
+    /// (오른쪽, 위, 앞)
+    pub fn axes(&self) -> ([f64; 3], [f64; 3], [f64; 3]) {
+        let (y, p) = (self.yaw.to_radians(), self.pitch.to_radians());
+        let forward = [y.sin() * p.cos(), -p.sin(), -y.cos() * p.cos()];
+        let right = [y.cos(), 0.0, y.sin()];
+        (right, cross(right, forward), forward)
+    }
+
+    pub fn eye(&self) -> [f64; 3] {
+        if let Some(l) = &self.look {
+            return l.eye;
+        }
+        let f = self.axes().2;
+        std::array::from_fn(|i| self.target[i] - f[i] * self.dist)
+    }
+
+    /// 세로 화면에서는 가로 폭에 맞춰 시야를 넓힌다
+    pub fn tan_half(&self) -> f64 {
+        if let Some(l) = &self.look {
+            let short = (l.fov / 2.0).to_radians().tan();
+            // 긴 쪽이 너무 넓어져 그림이 늘어나지 않게 한다
+            let long = (short * self.aspect.max(1.0 / self.aspect)).min(2.1);
+            return if self.aspect < 1.0 { long } else { long / self.aspect };
+        }
+        let t = (FOV / 2.0).to_radians().tan();
+        if self.aspect < 1.0 { t / self.aspect.max(0.35).sqrt() } else { t }
+    }
+
+    pub fn view_proj(&self, scene_size: f64) -> [f64; 16] {
+        if self.look.is_some() {
+            return self.view_proj_range(0.3, scene_size * 4.0);
+        }
+        self.view_proj_range((self.dist * 0.02).max(0.5), self.dist + scene_size * 4.0)
+    }
+
+    pub fn view_proj_range(&self, near: f64, far: f64) -> [f64; 16] {
+        let (r, u, f) = self.axes();
+        let v = view(r, u, f.map(|c| -c), self.eye());
+        let t = 1.0 / self.tan_half();
+        let mut p = [0.0; 16];
+        p[0] = t / self.aspect;
+        p[5] = t;
+        p[10] = (far + near) / (near - far);
+        p[11] = -1.0;
+        p[14] = 2.0 * far * near / (near - far);
+        mul(&p, &v)
+    }
+
+    /// 화면 위치(−1~1, 위가 +) → 광선 방향
+    pub fn ray(&self, nx: f64, ny: f64) -> [f64; 3] {
+        let (r, u, f) = self.axes();
+        let t = self.tan_half();
+        norm(std::array::from_fn(|i| f[i] + r[i] * nx * t * self.aspect + u[i] * ny * t))
+    }
+
+    pub fn orbit(&mut self, dyaw: f64, dpitch: f64) {
+        self.yaw = (self.yaw + dyaw).rem_euclid(360.0);
+        self.pitch = (self.pitch + dpitch).clamp(8.0, 90.0);
+    }
+
+    /// 화면 높이를 1로 본 이동량만큼 땅을 끈다
+    pub fn pan(&mut self, dx: f64, dy: f64, limit: f64) {
+        let y = self.yaw.to_radians();
+        let k = 2.0 * self.tan_half() * self.dist;
+        let (sx, sy) = (dx * k, dy * k / self.pitch.to_radians().sin().max(0.35));
+        self.target[0] = (self.target[0] - y.cos() * sx + y.sin() * sy).clamp(-limit, limit);
+        self.target[2] = (self.target[2] - y.sin() * sx - y.cos() * sy).clamp(-limit, limit);
+    }
+
+    pub fn zoom(&mut self, factor: f64, max: f64) {
+        self.dist = (self.dist * factor).clamp(40.0, max);
+    }
+}
+
+/// 태양에서 내려다본 직교 투영. 장면 전체(모서리 8개)를 꼭 맞게 담는다.
+pub fn light_matrix(sun: [f64; 3], half: f64, low: f64, high: f64) -> [f64; 16] {
+    let up = if sun[1].abs() > 0.99 { [0.0, 0.0, -1.0] } else { [0.0, 1.0, 0.0] };
+    let r = norm(cross(up, sun));
+    let u = cross(sun, r);
+    let v = view(r, u, sun, [0.0; 3]);
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for x in [-half, half] {
+        for y in [low, high] {
+            for z in [-half, half] {
+                for (a, axis) in [r, u, sun].iter().enumerate() {
+                    let d = dot(*axis, [x, y, z]);
+                    lo[a] = lo[a].min(d);
+                    hi[a] = hi[a].max(d);
+                }
+            }
+        }
+    }
+    let mut p = [0.0; 16];
+    for a in 0..3 {
+        let (l, h) = (lo[a] - 1.0, hi[a] + 1.0);
+        let s = if a == 2 { -1.0 } else { 1.0 };
+        p[a * 5] = s * 2.0 / (h - l);
+        p[12 + a] = -s * (h + l) / (h - l);
+    }
+    p[15] = 1.0;
+    mul(&p, &v)
+}

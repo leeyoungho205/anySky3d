@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>anySky3d — 해돋이, 달 모양, 별의 일주</title>
+<meta name="description" content="구름 없는 하늘에서, 내가 고른 곳의 해돋이와 달 모양 변화, 별의 일주 운동을 보는 3D 관찰 앱">
+<meta name="theme-color" content="#cfe0f2">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2316284a'/%3E%3Ccircle cx='21' cy='11' r='5' fill='%23ffb81c'/%3E%3Cpath d='M6 26V14h8v12zM14 26l8-6h5v6z' fill='%23fff'/%3E%3C/svg%3E">
+<!--STYLE-->
+</head>
+<body data-mode="sun">
+<main id="stage">
+  <canvas id="gl" tabindex="0" aria-label="3D 화면. 화살표로 둘러보고, +와 −로 확대·축소"></canvas>
+  <div id="labels" aria-hidden="true"></div>
+  <div id="sky-labels" aria-hidden="true"></div>
+  <i id="pin" aria-hidden="true" hidden></i>
+</main>
+
+<header id="top">
+  <form id="search" role="search" autocomplete="off">
+    <span class="brand">anySky3d</span>
+    <input id="q" type="search" placeholder="동네, 장소, 주소" aria-label="동네, 장소, 주소 검색" enterkeyhint="search">
+    <button type="submit" class="icon" aria-label="검색"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></button>
+    <button type="button" id="locate" class="icon" aria-label="내 위치로"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+  </form>
+  <ul id="results" hidden></ul>
+</header>
+
+<nav id="tools" aria-label="지도 도구">
+  <button id="north" class="icon" aria-label="북쪽을 위로"><svg viewBox="0 0 24 24" id="needle"><path d="m12 3 4 9H8z" class="n"/><path d="m12 21-4-9h8z" class="s"/></svg></button>
+  <button id="flat" class="map-only" aria-pressed="false" aria-label="바로 위에서 보기">2D</button>
+  <details class="menu map-only">
+    <summary class="icon" aria-label="범위"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></summary>
+    <div class="pop">
+      <label for="radius">보는 범위 <output id="radius-out"></output></label>
+      <input id="radius" type="range" min="300" max="1000" step="100" value="600">
+      <p>바깥 300 m의 건물도 함께 읽어 그림자 계산에 넣습니다.</p>
+    </div>
+  </details>
+  <details class="menu">
+    <summary class="icon" aria-label="저장과 공유"><svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M4 19.5h16"/></svg></summary>
+    <div class="pop list">
+      <button id="save-glb">3D 모델 저장 <small>GLB</small></button>
+      <button id="save-png">지금 화면 저장 <small>PNG</small></button>
+      <button id="share">링크 복사</button>
+    </div>
+  </details>
+  <details class="menu">
+    <summary class="icon" aria-label="공공데이터 연결"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7.5" ry="3"/><path d="M4.5 6v12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/></svg></summary>
+    <form class="pop" id="vworld" autocomplete="off">
+      <label for="vkey">V-World 인증키</label>
+      <input id="vkey" type="password" autocomplete="off" spellcheck="false">
+      <p>넣으면 건물 높이를 건축물대장 자료로 바꾸고, 도로명주소로도 찾습니다. 키는 이 브라우저에만 저장됩니다.</p>
+      <p id="vstate" role="status"></p>
+      <div class="acts"><button class="link">적용</button><button type="button" class="link" id="vclear">지우기</button>
+      <a class="link" href="https://www.vworld.kr/dev/v4dv_2ddataguide2_s001.do" target="_blank" rel="noopener">V-World 안내</a></div>
+    </form>
+  </details>
+</nav>
+
+<aside id="card" hidden aria-live="polite"></aside>
+
+<details id="info" class="sky-only"><summary></summary><div id="info-body"></div></details>
+
+<section id="dock" aria-label="날짜와 시각">
+  <div id="tabs" role="group" aria-label="무엇을 볼까요">
+    <button data-go="sun">해돋이</button>
+    <button data-go="moon">달 모양</button>
+    <button data-go="star">별의 일주</button>
+    <button data-go="map">동네 그림자</button>
+  </div>
+  <div class="sky-only">
+    <div id="moon-strip" class="moon-only" role="group" aria-label="음력 한 달"></div>
+    <div class="row star-only">
+      <div class="seg" role="group" aria-label="바라보는 쪽">
+        <button data-face="0">북</button><button data-face="90">동</button><button data-face="180">남</button><button data-face="270">서</button>
+      </div>
+      <select id="trail" aria-label="별 궤적 길이"><option value="0">궤적 없음</option><option value="1">궤적 1시간</option><option value="2">궤적 2시간</option><option value="4">궤적 4시간</option><option value="8">궤적 8시간</option><option value="12">궤적 12시간</option></select>
+    </div>
+    <div id="sky-box">
+      <button id="sky-play" class="icon" aria-label="재생"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" class="fill"/></svg></button>
+      <div id="sky-arc"><svg id="sky-svg" aria-hidden="true"></svg><input id="sky-time" type="range" step="1" aria-label="시각"></div>
+      <div class="clock"><strong id="sky-clock"></strong><label class="dayp"><span id="sky-day"></span><input class="date2" type="date" aria-label="날짜 고르기" required></label></div>
+    </div>
+  </div>
+  <div class="row sun-map">
+    <div class="seg map-only" role="group" aria-label="보기 방식">
+      <button id="mode-shadow" aria-pressed="true">그림자</button>
+      <button id="mode-heat" aria-pressed="false">일조 시간</button>
+    </div>
+    <div class="days" role="group" aria-label="날짜">
+      <button data-day="12-22">동지</button>
+      <button data-day="03-20">춘분</button>
+      <button data-day="06-21">하지</button>
+      <button data-day="today">오늘</button>
+      <input id="date" type="date" aria-label="날짜 고르기" required>
+    </div>
+  </div>
+  <div id="arc-box" class="map-only">
+    <button id="play" class="icon" aria-label="하루 재생"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" class="fill"/></svg></button>
+    <div id="arc">
+      <svg id="arc-svg" aria-hidden="true"></svg>
+      <input id="time" type="range" min="270" max="1200" step="5" aria-label="시각">
+    </div>
+    <div id="clock" class="clock"><strong id="clock-time"></strong><span id="clock-sun"></span></div>
+  </div>
+  <div id="legend" class="map-only" hidden>
+    <div class="ramp"><span>볕 8시간</span><i></i><span>종일 그늘</span></div>
+    <p id="heat-note"></p>
+  </div>
+</section>
+
+<footer id="credit">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · OpenMapTiles · OpenFreeMap · 지형 Mapzen/AWS · 별 Hipparcos</footer>
+<div id="busy" role="status" hidden><i></i><span></span></div>
+<div id="toast" role="alert" hidden></div>
+<!--SCRIPT-->
+</body>
+</html>
