@@ -111,7 +111,7 @@ const tests = {
     const p = await open(`${near}&heat=1`);
     const share = async () => +(await p.textContent('#heat-note')).match(/(\d+)%/)[1];
     const winter = await share();
-    await p.click('[data-day="06-21"]');
+    await p.click('[data-day="summer"]');
     await p.waitForFunction(() => document.querySelector('#heat-note').textContent.startsWith('6월'));
     const summer = await share();
     assert.ok(winter > 5 && summer > winter + 20, `${winter}% → ${summer}%`);
@@ -256,7 +256,7 @@ const tests = {
     assert.ok(await colors(p) > 100);
     await p.click('text=해넘이');
     assert.match(await text(p, '#info summary'), /^해넘이 17:1\d서남서쪽/);
-    await p.click('[data-day="06-21"]');
+    await p.click('[data-day="summer"]');
     assert.match(await text(p, '#info summary'), /^해넘이 19:4\d서북서쪽/);
     assert.deepEqual(p.errors, []);
     return p;
@@ -586,6 +586,70 @@ const tests = {
     await p.waitForFunction(() => /v=map/.test(location.hash) && !document.body.dataset.fly, null, { timeout: 40000 });
     assert.deepEqual([...p.errors, ...still.errors], []);
     await still.context().close();
+    return p;
+  },
+  async '어느 화면에서나 절기와 날짜를 고를 수 있다'() {
+    const p = await open('#v=moon&at=37.69183,129.0331&d=2027-01-02');
+    const phase = () => text(p, '#info summary');
+    for (const go of ['moon', 'star', 'sun', 'map']) {
+      await p.click(`[data-go=${go}]`);
+      // 2027년의 춘분은 3월 21일이다
+      for (const [name, day] of [['spring', '2027-03-21'], ['summer', '2027-06-21'], ['autumn', '2027-09-23'], ['winter', '2027-12-22']]) {
+        const old = await phase();
+        await p.click(`[data-day=${name}]`);
+        await p.waitForFunction((d) => location.hash.includes(`d=${d}`), day);
+        assert.equal(await p.inputValue('#date'), day);
+        assert.equal(await p.getAttribute(`[data-day=${name}]`, 'aria-pressed'), 'true');
+        if (go === 'moon') assert.notEqual(await phase(), old);
+      }
+    }
+    await p.click('[data-go=star]');
+    await p.fill('#date', '2024-09-01'); await p.click('[data-day=autumn]');
+    assert.match(p.url(), /d=2024-09-22/, '해마다 계산한다');
+    assert.ok(await p.evaluate(() => document.querySelector('#dock').offsetHeight < 170));
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '방향 단추를 누르면 고개를 돌리고 재생은 이어진다'() {
+    const p = await open('#v=star&at=37.69183,129.0331&d=2026-12-22', { reducedMotion: 'no-preference' });
+    await p.evaluate(() => { window.seen = []; const look = () => { if ('turn' in document.body.dataset) seen.push(+document.querySelector('#needle').style.transform.match(/-?[\d.]+/)[0]); requestAnimationFrame(look); }; look(); });
+    const turned = async (az) => { await p.waitForFunction((a) => new RegExp(`look=${a}\\.0`).test(location.hash) && !('turn' in document.body.dataset), az); return new Set((await p.evaluate(() => seen.splice(0))).map(Math.round)).size; };
+    await p.click('[data-face="90"]'); assert.ok(await turned(90) > 4);
+    assert.match(await text(p, '#info summary'), /^동쪽 하늘/);
+    // 도는 중에 다른 쪽을 누르면 그 자리에서 이어 돈다
+    await p.click('[data-face="180"]'); await p.click('[data-face="270"]');
+    const way = await p.evaluate(() => new Promise((r) => setTimeout(() => r(seen), 300)));
+    assert.ok(way.every((v, i) => !i || Math.abs(v - way[i - 1]) < 60), way.join());
+    await turned(270);
+    await p.click('#sky-play'); await p.click('[data-face="0"]'); await turned(0);
+    assert.equal(await p.getAttribute('#sky-play', 'aria-label'), '멈춤');
+    const t = await text(p, '#sky-clock'); await p.waitForFunction((v) => document.querySelector('#sky-clock').textContent !== v, t);
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
+  async '메뉴를 숨겨 두면 마우스를 아래로 가져갈 때 올라온다'() {
+    const p = await open('#v=sun&at=37.69183,129.0331&d=2026-12-22');
+    const gone = (v) => p.waitForFunction((v) => document.body.hasAttribute('data-tucked') === v, v);
+    await p.mouse.move(640, 300); await p.waitForTimeout(900); await gone(false);
+    await p.click('#tuck'); await p.mouse.move(640, 300); await gone(true);
+    await p.waitForSelector('#dock', { state: 'hidden' });
+    assert.equal(await text(p, '#peek-time'), await text(p, '#sky-clock'));
+    await p.mouse.move(640, 790); await gone(false); await p.waitForSelector('#dock', { state: 'visible' });
+    await p.click('[data-go=moon]'); await p.waitForTimeout(900); await gone(false);
+    await p.mouse.move(640, 300); await gone(true);
+    await p.reload(); await p.waitForFunction(() => document.querySelector('#busy').hidden); await gone(true);
+    // 자판으로도 올린다
+    await p.focus('#peek'); await p.keyboard.press('Enter'); await gone(false);
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.go), 'moon');
+    await p.click('#tuck'); await p.mouse.move(640, 300); await p.waitForTimeout(900); await gone(false);
+    assert.deepEqual(p.errors, []);
+    const q = await open('#v=sun&at=37.69183,129.0331&d=2026-12-22', { ...pw.devices['iPhone 14'] });
+    const has = (v) => q.waitForFunction((v) => document.body.hasAttribute('data-tucked') === v, v);
+    await q.tap('#tuck'); await has(true);
+    await q.tap('#peek'); await has(false); await q.waitForTimeout(900); await has(false);
+    await q.touchscreen.tap(195, 300); await has(true);
+    assert.deepEqual(q.errors, []);
+    await q.context().close();
     return p;
   },
   async '날아가는 중에 누르면 바로 도착하고, 움직임 줄이기를 켠 기기에서는 날지 않는다'() {

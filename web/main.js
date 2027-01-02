@@ -8,6 +8,8 @@ import { aboutKey, askAbout, forget } from './building.js';
 import { osmAround } from './osm.js';
 import { kakaoKey, loadKakao, setKakaoKey } from './kakao.js';
 import { calm, createFlight } from './flight.js';
+import { createDock } from './dock.js';
+import { seasonDay } from './season.js';
 import { paintGround } from './ground.js';
 import { photoWidth } from './photo.js';
 import { bindGestures } from './gestures.js';
@@ -29,7 +31,7 @@ const state = {
   sky: ['#a9c8ea', '#e9f1f9'],
   half: 900, labels: [], path: null, sun: [0, 0], ready: false,
 };
-let engine, sky, stream, flight, ground, job, following, hands, playing = 0, queued = false, toastTimer;
+let engine, sky, stream, flight, dock, ground, job, following, hands, playing = 0, queued = false, toastTimer;
 
 // ---- 알림 ----
 function toast(text) {
@@ -75,7 +77,7 @@ function resize() {
   c.width = Math.round(c.clientWidth * k);
   c.height = Math.round(c.clientHeight * k);
   engine.resize(c.width, c.height, k);
-  document.documentElement.style.setProperty('--dock-h', `${$('dock').offsetHeight}px`);
+  document.documentElement.style.setProperty('--dock-h', `${dock.height()}px`);
   if (inSky()) sky.drawBar(); else if (state.path) drawArc($('arc-svg'), state.path, state.minute, RANGE);
   redraw();
 }
@@ -137,10 +139,11 @@ async function applyDate() {
   if (state.heat) await computeHeat();
   refreshCard();
 }
+/** 단추의 날짜: 오늘이거나, 보고 있는 해의 절기 */
+const dayFor = (name) => (name === 'today' ? today() : seasonDay(+state.date.slice(0, 4), name));
 function markDay() {
   for (const b of document.querySelectorAll('[data-day]')) {
-    const v = b.dataset.day === 'today' ? today() : `${state.date.slice(0, 4)}-${b.dataset.day}`;
-    b.setAttribute('aria-pressed', v === state.date);
+    b.setAttribute('aria-pressed', dayFor(b.dataset.day) === state.date);
   }
 }
 async function computeHeat({ quiet = false } = {}) {
@@ -274,6 +277,20 @@ async function turnSky(change) {
   flight.freeze();
   change();
   await flight.turn(sky.glide(from));
+}
+/** 시각은 그대로 두고 고개만 change가 정한 쪽으로 돌린다. 재생 중이면 재생은 이어진다 */
+let swinging = 0;
+async function turnHead(change) {
+  if (swinging) flight.cut(); else flight.skip();
+  const from = [...engine.look()];
+  change();
+  if (!calm()) {
+    if (sky.locked()) flight.freeze();
+    swinging++;
+    try { await flight.turn(sky.swing(from)); } finally { swinging--; }
+    if (swinging) return; // 돌아가는 중에 다른 쪽을 골랐다
+  }
+  redraw();
 }
 async function setMode(mode, saved) {
   if (!state.ready) return;
@@ -656,7 +673,7 @@ function bind() {
     },
   };
   // 고개를 돌리는 동안 다른 것을 누르면 먼저 도착한 다음 그 일을 한다
-  for (const k of ['click', 'input', 'change']) document.addEventListener(k, () => { if ('turn' in document.body.dataset) flight.skip(); }, true);
+  for (const k of ['click', 'input', 'change']) document.addEventListener(k, (e) => { if ('turn' in document.body.dataset && !(swinging && e.target.closest?.('[data-face],#north'))) flight.skip(); }, true);
   // 나는 동안 화면을 누르거나 굴리면 바로 도착한다
   for (const k of ['pointerdown', 'wheel', 'keydown']) $('stage').addEventListener(k, (e) => { if (flight.on && e.key !== 'Tab') { flight.skip(); e.stopPropagation(); if (k !== 'pointerdown') e.preventDefault(); } }, { capture: true, passive: false });
   bindGestures($('gl'), hands);
@@ -679,13 +696,13 @@ function bind() {
   for (const b of document.querySelectorAll('[data-day]')) {
     b.addEventListener('click', () => {
       if (!state.ready) return;
-      pickDate(b.dataset.day === 'today' ? today() : `${state.date.slice(0, 4)}-${b.dataset.day}`);
+      pickDate(dayFor(b.dataset.day));
     });
   }
   $('mode-shadow').addEventListener('click', () => setHeat(false));
   $('mode-heat').addEventListener('click', () => setHeat(true));
   for (const b of document.querySelectorAll('[data-go]')) b.addEventListener('click', () => { if (b.dataset.go !== state.mode) setMode(b.dataset.go); });
-  $('north').addEventListener('click', () => { if (inSky()) { sky.north(); sky.looked(); redraw(); saveHash(); return; } const c = engine.camera(); engine.set_camera(0, c[1], c[2], c[3], c[4]); redraw(); saveHash(); });
+  $('north').addEventListener('click', () => { if (!state.ready) return; if (inSky()) { sky.north(); return; } const c = engine.camera(); engine.set_camera(0, c[1], c[2], c[3], c[4]); redraw(); saveHash(); });
   let tilt = 42;
   $('flat').addEventListener('click', () => {
     const c = engine.camera();
@@ -745,6 +762,7 @@ function bind() {
       () => toast('현재 위치를 알 수 없습니다. 브라우저의 위치 권한을 확인해 주세요.'), { timeout: 10000 });
   });
   addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('results').hidden = true; closeMenus(); if (state.ready && !$('card').hidden) closeCard(); } });
+  dock = createDock({ toast, moved: () => { if (state.ready) resize(); } });
   new ResizeObserver(resize).observe($('stage'));
   $('gl').addEventListener('webglcontextlost', (e) => { e.preventDefault(); state.ready = false; stop(); toast('그래픽 장치 연결이 끊겼습니다. 새로고침해 주세요.'); });
 }
@@ -767,7 +785,7 @@ async function start() {
     await init({ module_or_path: module });
     engine = new Engine($('gl'), matchMedia('(pointer: coarse)').matches ? 2048 : 4096);
     flight = createFlight({ engine, veil: $('veil'), paint: copyView, draw });
-    sky = createSky({ turn: (change) => turnSky(change).then(() => { saveHash(); moved(); }), engine, state, redraw, save: saveHash, toast });
+    sky = createSky({ head: turnHead, turn: (change) => turnSky(change).then(() => { saveHash(); moved(); }), engine, state, redraw, save: saveHash, toast });
     let slow;
     stream = createStream({
       engine, module, sources: photoSources, onPhoto: (name) => { $('credit-photo').textContent = ` · 위성사진 ${name}`; },

@@ -22,15 +22,17 @@ export function createFlight({ engine, veil, paint, draw }) {
   }
   /** 나는 동안 화면을 건드리면 바로 도착한다 */
   const skip = () => finish?.();
+  /** 도착하지 않고 그 자리에서 멈춘다 */
+  const cut = () => finish?.(true);
 
   /** time 동안 장면마다 scene(0~1)을 부르고, 다 왔거나 건너뛰면 arrive를 부른다 */
   function play(time, scene, arrive) {
     return new Promise((done) => {
       let went = 0, last = 0;
-      const end = () => {
+      const end = (cut) => {
         cancelAnimationFrame(frame);
         finish = null;
-        try { arrive(); } finally { done(); }
+        try { if (!cut) arrive(); } finally { done(); }
       };
       const step = (t) => {
         // 느린 기기에서 한 장면이 오래 걸려도 길을 건너뛰지 않는다
@@ -71,5 +73,5 @@ export function createFlight({ engine, veil, paint, draw }) {
     thaw(600);
     return going;
   }
-  return { run, turn, skip, freeze, get on() { return !!finish; } };
+  return { run, turn, cut, skip, freeze, get on() { return !!finish; } };
 }

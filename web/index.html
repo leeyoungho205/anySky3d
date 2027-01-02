@@ -79,12 +79,24 @@
 
 <details id="info" class="sky-only"><summary></summary><div id="info-body"></div></details>
 
+<button id="peek" aria-label="날짜와 시각 메뉴 올리기" hidden><svg viewBox="0 0 24 24"><path d="M6 14.5l6-6 6 6"/></svg><span id="peek-time"></span></button>
 <section id="dock" aria-label="날짜와 시각">
-  <div id="tabs" role="group" aria-label="무엇을 볼까요">
-    <button data-go="sun">해돋이</button>
-    <button data-go="moon">달 모양</button>
-    <button data-go="star">별의 일주</button>
-    <button data-go="map">동네 그림자</button>
+  <div id="dock-head">
+    <div id="tabs" role="group" aria-label="무엇을 볼까요">
+      <button data-go="sun">해돋이</button>
+      <button data-go="moon">달 모양</button>
+      <button data-go="star">별의 일주</button>
+      <button data-go="map">동네 그림자</button>
+    </div>
+    <div class="days" role="group" aria-label="날짜">
+      <button data-day="spring">춘분</button>
+      <button data-day="summer">하지</button>
+      <button data-day="autumn">추분</button>
+      <button data-day="winter">동지</button>
+      <button data-day="today">오늘</button>
+      <input id="date" type="date" aria-label="날짜 고르기" required>
+    </div>
+    <button id="tuck" aria-label="메뉴 자동으로 숨기기" title="메뉴 자동으로 숨기기" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 15h17M9 8.5l3 3 3-3"/></svg></button>
   </div>
   <div class="sky-only">
     <div id="moon-strip" class="moon-only" role="group" aria-label="음력 한 달"></div>
@@ -101,20 +113,11 @@
       <div class="clock"><strong id="sky-clock"></strong><label class="dayp"><span id="sky-day"></span><input class="date2" type="date" aria-label="날짜 고르기" required></label></div>
     </div>
   </div>
-  <div class="row sun-map">
-    <div class="seg map-only" role="group" aria-label="보기 방식">
+  <div id="arc-box" class="map-only">
+    <div class="seg two" role="group" aria-label="보기 방식">
       <button id="mode-shadow" aria-pressed="true">그림자</button>
       <button id="mode-heat" aria-pressed="false">일조 시간</button>
     </div>
-    <div class="days" role="group" aria-label="날짜">
-      <button data-day="12-22">동지</button>
-      <button data-day="03-20">춘분</button>
-      <button data-day="06-21">하지</button>
-      <button data-day="today">오늘</button>
-      <input id="date" type="date" aria-label="날짜 고르기" required>
-    </div>
-  </div>
-  <div id="arc-box" class="map-only">
     <button id="play" class="icon" aria-label="하루 재생"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" class="fill"/></svg></button>
     <div id="arc">
       <svg id="arc-svg" aria-hidden="true"></svg>

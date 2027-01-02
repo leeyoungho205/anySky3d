@@ -25,8 +25,8 @@ export function drawArc(el, path, minute, range) {
     svg('path', { class: 'day', d: `${line(rise, set)}L${x(set)} ${base}L${x(rise)} ${base}Z` }),
     svg('line', { class: 'base', x1: 0, x2: w, y1: base, y2: base }),
     svg('path', { class: 'curve', d: line(rise, set) }),
-    label(rise, `해뜸 ${hhmm(rise)}`), label(720, '12시'), label(set, `해짐 ${hhmm(set)}`),
+    label(rise, `해뜸 ${hhmm(rise)}`), w > 260 ? label(720, '12시') : '', label(set, `해짐 ${hhmm(set)}`),
     svg('line', { class: 'base', x1: orbX, x2: orbX, y1: y(at(minute)), y2: base }),
-    svg('circle', { class: `orb${up ? '' : ' down'}`, cx: orbX, cy: y(at(minute)), r: 10 }),
+    svg('circle', { class: `orb${up ? '' : ' down'}`, cx: orbX, cy: y(at(minute)), r: 8 }),
   );
 }

@@ -23,7 +23,7 @@ const FACING = {
   270: ['서쪽 하늘', '별들이 오른쪽 아래로 비스듬히 집니다.'],
 };
 
-export function createSky({ engine, state, redraw, save, toast, turn }) {
+export function createSky({ engine, state, redraw, save, toast, turn, head: turnHead }) {
   const s = {
     minute: null, info: null, month: [], now: null, target: 'rise', big: true, ghosts: true,
     opt: { land: true, air: true, constellations: true, trail: 'play', dust: true, track: true, moon: 1, paths: false, circles: false },
@@ -286,13 +286,16 @@ export function createSky({ engine, state, redraw, save, toast, turn }) {
     const r = s.report, fov = Math.min(82, engine.look()[2]);
     if (r) lookTo(r.az, r.alt, fov);
   }
+  /** aim이 정한 쪽으로 고개를 돌린다 */
+  function look(aim) {
+    turnHead(() => { const again = level(); aim(); again(); }).then(() => { if (state.mode === 'map') return; if (!s.playing) drawInfo(); save(); });
+  }
   function lookTo(az, alt, fov) {
-    const again = level();
-    face_(az, fov);
-    const l = engine.look();
-    if (alt > l[1] + fov * 0.3) engine.set_look(l[0], alt - fov * 0.2, fov);
-    again();
-    redraw();
+    look(() => {
+      face_(az, fov);
+      const l = engine.look();
+      if (alt > l[1] + fov * 0.3) engine.set_look(l[0], alt - fov * 0.2, fov);
+    });
   }
   /** 지평선이 아래쪽 창에 가리지 않는 높이로 그 방위를 본다 */
   function face_(az, fov) {
@@ -415,19 +418,31 @@ export function createSky({ engine, state, redraw, save, toast, turn }) {
   }
   /** 지금 보는 곳과 시각 */
   const view = () => ({ look: [...engine.look()], minute: s.minute });
+  /** from에서 to까지의 k(0~1)만큼 간 곳을 본다 */
+  function between([yaw, alt, fov], to, k) {
+    const e = k * k * (3 - 2 * k), turned = ((to[0] - yaw + 540) % 360) - 180;
+    engine.set_look(yaw + turned * e, alt + (to[1] - alt) * e, fov * (to[2] / fov) ** e);
+    return e;
+  }
+  const arrive = (to) => { engine.set_look(...to); if (s.lock) engine.lock_stars(true); };
+  /** from에서 지금 맞춰 둔 쪽까지 고개만 돌린다 */
+  function swing(from) {
+    const to = [...engine.look()], turned = Math.abs(((to[0] - from[0] + 540) % 360) - 180);
+    if (s.lock) engine.lock_stars(false);
+    return { time: 600 + turned * 7, move: (k) => between(from, to, k), land: () => arrive(to) };
+  }
   /** from에서 지금 맞춰 둔 화면까지, 그 사이의 시각을 흘려보내며 고개를 돌린다 */
   function glide(from) {
-    const to = view(), [yaw, alt, fov] = from.look, turned = ((to.look[0] - yaw + 540) % 360) - 180, later = to.minute - from.minute;
+    const to = view(), later = to.minute - from.minute;
     if (s.lock) engine.lock_stars(false);
     return {
       time: 1500 + Math.min(1300, Math.abs(later) * 1.6),
       move: (k) => {
-        const e = k * k * (3 - 2 * k), m = from.minute + later * e;
+        const m = from.minute + later * between(from.look, to.look, k);
         engine.set_sky_time(...ymd(), m);
-        engine.set_look(yaw + turned * e, alt + (to.look[1] - alt) * e, fov * (to.look[2] / fov) ** e);
         $('sky-clock').textContent = clock(m);
       },
-      land: () => { engine.set_look(...to.look); applyTime(); if (s.lock) engine.lock_stars(true); },
+      land: () => { applyTime(); arrive(to.look); },
     };
   }
   /** 처음 한 번만 */
@@ -441,7 +456,7 @@ export function createSky({ engine, state, redraw, save, toast, turn }) {
     $('sky-play').addEventListener('click', () => state.ready && play());
     $('trail').addEventListener('change', () => { const v = $('trail').value; s.opt.trail = v === 'play' ? v : +v; applyOptions(); applyTime(); drawInfo(); save(); });
     for (const b of document.querySelectorAll('[data-face]')) {
-      b.addEventListener('click', () => { const again = level(); face_(+b.dataset.face, 82); again(); drawInfo(); redraw(); save(); });
+      b.addEventListener('click', () => { if (state.ready) look(() => face_(+b.dataset.face, 82)); });
     }
     for (const i of document.querySelectorAll('.date2')) i.addEventListener('change', () => { if (i.value && state.ready) { stop(); setDate(i.value); } });
     for (const i of document.querySelectorAll('.date2')) i.addEventListener('click', () => { try { i.showPicker(); } catch { /* 지원하지 않으면 글자로 고친다 */ } });
@@ -450,7 +465,7 @@ export function createSky({ engine, state, redraw, save, toast, turn }) {
   let face = null;
   const stars = () => JSON.parse(engine.sky_labels()).filter((l) => l[1] === 'star' || l[1] === 'planet').map((l) => l[0]);
   return {
-    enter, view, glide, stop, setDate, placeLabels, drawBar,
+    enter, view, glide, swing, locked: () => s.lock, stop, setDate, placeLabels, drawBar,
     refresh: () => { applyDay(); },
     farState: (v) => { s.far = v; if (state.mode !== 'map' && s.info) applyDay(); },
     /** 하늘을 눌렀을 때: 가까운 별을 고르고, 빈 하늘이면 놓는다 */
@@ -459,7 +474,7 @@ export function createSky({ engine, state, redraw, save, toast, turn }) {
       const had = !!s.report;
       if (engine.pick_star(u, v, 26 / $('gl').clientHeight) || had) { picked(); save(); }
     },
-    north: () => { const again = level(), l = engine.look(); engine.set_look(0, l[1], l[2]); again(); },
+    north: () => look(() => { const l = engine.look(); engine.set_look(0, l[1], l[2]); }),
     /** 둘러본 뒤: 바라보는 쪽이 바뀌면 설명도 바꾼다 */
     looked: () => { if (state.mode === 'star' && face !== facing()) { face = facing(); drawLive(); } },
     hash: () => ({ t: Math.round(s.minute), look: [...engine.look()].map((v) => v.toFixed(1)).join(','), x: [s.target === 'set' && 'set', !s.opt.land && 'flat', !s.opt.air && 'vacuum', s.opt.paths && 'paths', s.opt.circles && 'circles', !s.opt.constellations && 'nolines', !s.big && 'small', !s.opt.dust && 'nodust', !s.opt.track && 'notrack', s.lock && 'lock', s.star && `st${stars().indexOf(s.star)}`, `tr${s.opt.trail}`].filter(Boolean).join('.') }),
