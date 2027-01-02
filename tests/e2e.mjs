@@ -536,6 +536,23 @@ const tests = {
     assert.deepEqual(p.errors, []);
     return p;
   },
+  async '하늘 화면으로 처음 열어도 동네 그림자로 가고, 그림도 저장된다'() {
+    for (const [hash, opt] of [['', {}], [star, pw.devices['iPhone 14']]]) {
+      const p = await open(hash, { ...opt, reducedMotion: 'no-preference' });
+      if (!hash) { await p.click('summary[aria-label="저장과 공유"]'); const [d] = await Promise.all([p.waitForEvent('download'), p.click('#save-png')]); assert.match(d.suggestedFilename(), /png$/); }
+      await p.click('[data-go=map]');
+      await p.waitForFunction(() => document.body.dataset.fly === 'up');
+      await p.waitForFunction(() => /v=map/.test(location.hash) && !document.body.dataset.fly, null, { timeout: 40000 });
+      const old = p.url(), { width, height } = p.viewportSize();
+      await p.mouse.move(width / 2, height * 0.4); await p.mouse.down(); await p.mouse.move(width / 2 + 60, height * 0.4 + 40, { steps: 4 }); await p.mouse.up();
+      await p.waitForFunction((u) => location.href !== u, old);
+      const clock = await text(p, '#clock-time');
+      await p.click('#play'); await p.waitForFunction((t) => document.querySelector('#clock-time').textContent !== t, clock);
+      assert.deepEqual(p.errors, []);
+      if (hash) return p;
+      await p.context().close();
+    }
+  },
   async '날아가는 중에 누르면 바로 도착하고, 움직임 줄이기를 켠 기기에서는 날지 않는다'() {
     const p = await open(near, { reducedMotion: 'no-preference' });
     const fly = () => p.evaluate(() => document.body.dataset.fly);

@@ -25,6 +25,8 @@ const today = () => { const d = new Date(Date.now() + 9 * 3600e3); return d.toIS
 const state = {
   lat: HOME.lat, lon: HOME.lon, radius: 600,
   mode: 'sun', date: today(), minute: 840, heat: false, photo: true,
+  // 지도 뒤의 하늘빛. 지도를 열기 전에도 화면을 옮겨 그릴 수 있게 처음부터 둔다
+  sky: ['#a9c8ea', '#e9f1f9'],
   half: 900, labels: [], path: null, sun: [0, 0], ready: false,
 };
 let engine, sky, stream, flight, ground, job, following, hands, playing = 0, queued = false, toastTimer;
