@@ -652,6 +652,22 @@ const tests = {
     await q.context().close();
     return p;
   },
+  async '별자리선을 켜고 끈다'() {
+    const p = await open('#v=star&at=37.69183,129.0331&d=2026-12-22');
+    const names = () => p.$$eval('#sky-labels .con', (l) => l.filter((e) => e.style.visibility === 'visible').length);
+    const state = () => p.getAttribute('#lines', 'aria-pressed');
+    assert.equal(await state(), 'true'); assert.ok(await names() > 2);
+    await p.click('#lines');
+    assert.equal(await state(), 'false'); await p.waitForFunction(() => !document.querySelector('#sky-labels .con') || [...document.querySelectorAll('#sky-labels .con')].every((e) => e.style.visibility !== 'visible'));
+    await p.waitForFunction(() => /nolines/.test(location.hash));
+    // 재생해도, 다른 화면에 다녀와도, 다시 열어도 그대로다
+    await p.click('#sky-play'); await p.waitForTimeout(400); await p.click('#sky-play');
+    await p.click('[data-go=moon]'); await p.click('[data-go=star]'); assert.equal(await state(), 'false'); assert.equal(await names(), 0);
+    await p.reload(); await p.waitForFunction(() => document.querySelector('#busy').hidden); assert.equal(await state(), 'false');
+    await p.click('#lines'); assert.equal(await state(), 'true'); await p.waitForFunction(() => [...document.querySelectorAll('#sky-labels .con')].some((e) => e.style.visibility === 'visible'));
+    assert.deepEqual(p.errors, []);
+    return p;
+  },
   async '날아가는 중에 누르면 바로 도착하고, 움직임 줄이기를 켠 기기에서는 날지 않는다'() {
     const p = await open(near, { reducedMotion: 'no-preference' });
     const fly = () => p.evaluate(() => document.body.dataset.fly);

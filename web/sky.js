@@ -46,7 +46,7 @@ export function createSky({ engine, state, redraw, save, toast, turn, head: turn
       moon: m === 'moon' && s.big ? 8 : star && s.days != null ? 0 : 1, paths: m === 'sun' && s.opt.paths, circles: star && s.opt.circles,
     }));
   }
-  function applyOptions() { sendOptions(); makeLabels(); }
+  function applyOptions() { sendOptions(); makeLabels(); $('lines').setAttribute('aria-pressed', String(s.opt.constellations)); }
   function applyTime() {
     s.from = Math.min(s.from, s.minute);
     sendOptions();
@@ -232,7 +232,7 @@ export function createSky({ engine, state, redraw, save, toast, turn, head: turn
           can ? h('button', { type: 'button', class: 'link', onclick: () => { stop(); s.days = null; s.minute = Math.round(top); applyTime(); lookAtStar(); drawInfo(); save(); } }, '가장 높은 때로') : '') : '',
         s.globe.el,
         toggle('별을 고정하고 땅이 도는 것 보기', s.lock, (v) => { s.lock = v; engine.lock_stars(v); applyTime(); drawInfo(); save(); }),
-        opt('dust', '궤적에 빛가루'), opt('constellations', '별자리'), opt('circles', '천구의 적도(파랑)와 황도(노랑)'), opt('air', '대기를 걷어 낮에도 별 보기', true), opt('land', '산과 건물'));
+        opt('dust', '궤적에 빛가루'), opt('circles', '천구의 적도(파랑)와 황도(노랑)'), opt('air', '대기를 걷어 낮에도 별 보기', true), opt('land', '산과 건물'));
       drawLive();
     }
   }
@@ -453,6 +453,7 @@ export function createSky({ engine, state, redraw, save, toast, turn, head: turn
   function bind() {
     $('sky-time').addEventListener('input', () => { if (s.playing) stop(); if (s.days != null) { s.days = null; s.from = +$('sky-time').value; makeLabels(); } s.minute = +$('sky-time').value; applyTime(); });
     $('sky-time').addEventListener('change', () => { if (state.mode === 'moon') makeMonth(); drawInfo(); redraw(); save(); });
+    $('lines').addEventListener('click', () => { if (!state.ready) return; s.opt.constellations = !s.opt.constellations; applyOptions(); redraw(); save(); });
     $('sky-play').addEventListener('click', () => state.ready && play());
     $('trail').addEventListener('change', () => { const v = $('trail').value; s.opt.trail = v === 'play' ? v : +v; applyOptions(); applyTime(); drawInfo(); save(); });
     for (const b of document.querySelectorAll('[data-face]')) {

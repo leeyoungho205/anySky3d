@@ -173,6 +173,8 @@ body:not([data-mode=map],[data-fly]) #stage{background:#0a1024}
 #sky-time{position:absolute;inset:0;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:none}
 #sky-arc:has(:focus-visible){outline:3px solid var(--sun);outline-offset:2px;border-radius:8px}
 .sky-only .row{margin-bottom:5px}
+#lines{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:9px;font-size:14px;font-weight:600;white-space:nowrap;color:var(--ink2)}#lines:hover{background:var(--soft)}
+#lines::before{content:"";width:9px;height:9px;border-radius:50%;border:2px solid var(--ink2)}#lines[aria-pressed=true]{color:var(--ink)}#lines[aria-pressed=true]::before{background:var(--sun);border-color:var(--sun)}
 .dayp{position:relative;display:block;cursor:pointer}.dayp span{border-bottom:1px dashed}.dayp input{position:absolute;inset:-6px 0;width:100%;height:32px;opacity:0;cursor:pointer}
 .dayp:focus-within span{outline:3px solid var(--sun)}
 select{font:inherit;font-size:14px;color:inherit;border:1px solid var(--line);background:var(--panel);border-radius:9px;height:32px;padding:0 6px;min-width:0}
@@ -219,8 +221,8 @@ body:not([data-mode=map]) #credit,#credit:has(#credit-photo:not([hidden]):not(:e
   #dock-head{flex-wrap:wrap;gap:1px 4px;padding-bottom:2px;margin-bottom:4px}#tabs button{height:33px;padding:0 4px;letter-spacing:-.02em}#tuck{width:36px;height:33px;padding:6px 8px}#dock-head .days{order:3;border:0;padding:0}
   #sky-arc{height:48px}.clock{width:64px!important}.clock strong{font-size:19px!important}
   #moon-strip button{flex-basis:34px}
-  .star-only.row{flex-wrap:nowrap}.star-only .seg{flex:1 1 112px;width:auto;min-width:0}.star-only .seg button{padding:0;min-width:0}
-  .star-only select{flex:none;font-size:13px;padding:0 2px 0 5px}#trail{max-width:104px}
+  .star-only.row{flex-wrap:nowrap}.star-only .seg{flex:1 1 90px;width:auto;min-width:0}.star-only .seg button{padding:0;min-width:0}
+  .star-only select{flex:none;font-size:13px;padding:0 2px 0 5px}#trail{max-width:86px}#lines{padding:0 3px;gap:4px;font-size:13px;letter-spacing:-.03em}
   #info{left:12px;right:12px;width:auto;top:auto;bottom:calc(var(--dock-h,210px) + 34px);border-radius:14px;max-height:max(200px,calc(100dvh - var(--dock-h,210px) - 270px))}
   #info summary{padding:10px 40px 10px 16px}#info summary::after{top:16px}#info[open] summary::after{top:20px}
   #peek{bottom:max(28px,calc(env(safe-area-inset-bottom) + 26px));height:36px;padding:0 18px 0 12px}
