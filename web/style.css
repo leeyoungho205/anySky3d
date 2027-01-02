@@ -237,3 +237,6 @@ body:not([data-mode=map]) #credit,#credit:has(#credit-photo:not([hidden]):not(:e
 }
 @media (prefers-reduced-motion:reduce){#busy i,#more i{animation:none}}
 @media (min-width:761px) and (max-width:1080px){#credit{font-size:9.5px;letter-spacing:-.02em;white-space:nowrap}}
+/* 고개를 돌리는 동안에는 방위만 남기고, 다 오면 나머지 이름을 띄운다 */
+#sky-labels>*{transition:opacity .4s}
+body[data-turn] #sky-labels>:not(.dir){opacity:0;transition:none}

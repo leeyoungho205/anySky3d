@@ -56,7 +56,7 @@ function redraw() {
 /** 한 장면을 바로 그린다. away: 지도와 하늘 사이를 나는 중이면 서는 자리까지의 거리(m) */
 function draw(away) {
   engine.render();
-  if (inSky() && !flight.on) sky.placeLabels(); else placeLabels(away);
+  if (inSky() && !document.body.dataset.fly) sky.placeLabels(); else placeLabels(away);
 }
 /** 지금 화면을 배경까지 그대로 canvas에 옮긴다 */
 function copyView(c) {
@@ -265,6 +265,16 @@ function spot(text) {
     $('spot').lastElementChild.textContent = text;
   } else spotting = setTimeout(() => { state.spot = null; $('spot').hidden = true; }, inSky() ? 0 : 5000);
 }
+/** 하늘 화면을 change로 바꾸되, 보던 곳과 시각에서 이어지게 한다 */
+async function turnSky(change) {
+  flight.skip();
+  sky.stop();
+  if (calm()) { change(); return; }
+  const from = sky.view();
+  flight.freeze();
+  change();
+  await flight.turn(sky.glide(from));
+}
 async function setMode(mode, saved) {
   if (!state.ready) return;
   flight.skip();
@@ -279,14 +289,18 @@ async function setMode(mode, saved) {
   // 하늘에서 지도로 가면 서 있던 자리를 가운데 두고, 보던 쪽이 그대로 위가 된다
   if (was && !inSky()) { const c = engine.camera(), e = engine.eye(); engine.set_camera(engine.look()[0], c[1], c[2], e[0], e[1]); }
   if (was !== inSky()) state.went = null;
-  if (inSky()) { sky.enter(mode, saved); markDay(); }
-  else {
+  let turning;
+  if (inSky()) {
+    if (was && !saved) turning = turnSky(() => sky.enter(mode)); else sky.enter(mode, saved);
+    markDay();
+  } else {
     engine.set_sky_mode(false);
     scout();
     await applyDate();
     engine.set_modes(true, state.heat);
   }
   resize();
+  if (turning) { await turning; if (state.mode !== mode) return; }
   if (fly) {
     spot(inSky() ? '여기에 서서 봅니다' : '여기서 보았습니다');
     await flight.run(inSky());
@@ -641,6 +655,8 @@ function bind() {
       redraw();
     },
   };
+  // 고개를 돌리는 동안 다른 것을 누르면 먼저 도착한 다음 그 일을 한다
+  for (const k of ['click', 'input', 'change']) document.addEventListener(k, () => { if ('turn' in document.body.dataset) flight.skip(); }, true);
   // 나는 동안 화면을 누르거나 굴리면 바로 도착한다
   for (const k of ['pointerdown', 'wheel', 'keydown']) $('stage').addEventListener(k, (e) => { if (flight.on && e.key !== 'Tab') { flight.skip(); e.stopPropagation(); if (k !== 'pointerdown') e.preventDefault(); } }, { capture: true, passive: false });
   bindGestures($('gl'), hands);
@@ -751,7 +767,7 @@ async function start() {
     await init({ module_or_path: module });
     engine = new Engine($('gl'), matchMedia('(pointer: coarse)').matches ? 2048 : 4096);
     flight = createFlight({ engine, veil: $('veil'), paint: copyView, draw });
-    sky = createSky({ engine, state, redraw, save: saveHash, toast });
+    sky = createSky({ turn: (change) => turnSky(change).then(() => { saveHash(); moved(); }), engine, state, redraw, save: saveHash, toast });
     let slow;
     stream = createStream({
       engine, module, sources: photoSources, onPhoto: (name) => { $('credit-photo').textContent = ` · 위성사진 ${name}`; },

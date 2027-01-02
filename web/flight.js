@@ -1,4 +1,5 @@
-// 지도와 하늘 사이의 시점 전환. 지도에서는 "보는 자리"로 내려앉아 고개를 들고, 하늘에서는 그 자리에서 떠오른다.
+// 지도와 하늘 사이, 하늘 화면끼리의 시점 전환. 지도에서는 "보는 자리"로 내려앉아 고개를 들고, 하늘에서는 그 자리에서 떠오른다.
+// 하늘 화면끼리는 시각이 흐르는 가운데 고개를 돌린다.
 // 내려앉는 동안은 지도의 햇빛으로 땅을 보여 주고, 다 와서 하늘빛으로 서서히 바꾼다.
 const DOWN = 3000, UP = 2600, FADE = 800;
 
@@ -22,36 +23,53 @@ export function createFlight({ engine, veil, paint, draw }) {
   /** 나는 동안 화면을 건드리면 바로 도착한다 */
   const skip = () => finish?.();
 
-  /** toSky면 내려앉고, 아니면 떠오른다. 도착하면 끝난다 */
-  function run(toSky) {
-    skip();
+  /** time 동안 장면마다 scene(0~1)을 부르고, 다 왔거나 건너뛰면 arrive를 부른다 */
+  function play(time, scene, arrive) {
     return new Promise((done) => {
       let went = 0, last = 0;
-      const time = toSky ? DOWN : UP, at = (k) => (toSky ? k : 1 - k);
       const end = () => {
         cancelAnimationFrame(frame);
         finish = null;
-        if (toSky) { draw(engine.fly(1)); freeze(); }
-        engine.land();
-        document.body.removeAttribute('data-fly');
-        draw();
-        if (toSky) thaw();
-        done();
+        try { arrive(); } finally { done(); }
       };
       const step = (t) => {
         // 느린 기기에서 한 장면이 오래 걸려도 길을 건너뛰지 않는다
         went += last ? Math.min(120, t - last) : 0;
         last = t;
         if (went >= time) { end(); return; }
-        draw(engine.fly(at(went / time)));
+        scene(went / time);
         frame = requestAnimationFrame(step);
       };
       finish = end;
-      document.body.dataset.fly = toSky ? 'down' : 'up';
-      draw(engine.fly(at(0)));
-      if (!toSky) thaw(600);
+      scene(0);
       frame = requestAnimationFrame(step);
     });
   }
-  return { run, skip, freeze, get on() { return !!finish; } };
+  /** toSky면 내려앉고, 아니면 떠오른다. 도착하면 끝난다 */
+  function run(toSky) {
+    skip();
+    document.body.dataset.fly = toSky ? 'down' : 'up';
+    const going = play(toSky ? DOWN : UP, (k) => draw(engine.fly(toSky ? k : 1 - k)), () => {
+      if (toSky) { draw(engine.fly(1)); freeze(); }
+      engine.land();
+      document.body.removeAttribute('data-fly');
+      draw();
+      if (toSky) thaw();
+    });
+    if (!toSky) thaw(600);
+    return going;
+  }
+  /** 하늘 화면을 바꾼다. 덮어 둔 옛 화면을 걷으며 move(0~1)로 고개를 돌리고 land()로 맺는다 */
+  function turn({ time, move, land }) {
+    skip();
+    document.body.dataset.turn = '';
+    const going = play(time, (k) => { move(k); draw(); }, () => {
+      document.body.removeAttribute('data-turn');
+      land();
+      draw();
+    });
+    thaw(600);
+    return going;
+  }
+  return { run, turn, skip, freeze, get on() { return !!finish; } };
 }

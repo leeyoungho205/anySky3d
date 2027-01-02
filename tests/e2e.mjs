@@ -553,6 +553,41 @@ const tests = {
       await p.context().close();
     }
   },
+  async '하늘 화면끼리도 시각이 흐르며 고개를 돌린다'() {
+    const flat = 'at=37.69183,129.0331&d=2026-12-22', p = await open(`#v=sun&${flat}`, { reducedMotion: 'no-preference' });
+    const still = await open(`#v=sun&${flat}`);
+    await p.evaluate(() => {
+      window.seen = [];
+      const look = () => { if ('turn' in document.body.dataset) seen.push([+document.querySelector('#needle').style.transform.match(/-?[\d.]+/)[0], document.querySelector('#sky-clock').textContent]); requestAnimationFrame(look); };
+      look();
+    });
+    const landed = () => p.waitForFunction(() => !('turn' in document.body.dataset) && document.querySelector('#veil').hidden, null, { timeout: 40000 });
+    for (const act of ['[data-go=star]', '[data-go=moon]', '[data-go=sun]', 'button:text-is("해넘이")']) {
+      await p.evaluate(() => { seen.length = 0; });
+      await p.click(act); await landed();
+      const l = await p.evaluate(() => seen);
+      assert.ok(new Set(l.map((v) => Math.round(v[0]))).size > 5, `${act} 방향이 조금씩 돈다`);
+      assert.ok(new Set(l.map((v) => v[1])).size > 5, `${act} 시각이 흐른다`);
+      // 도착한 곳은 바로 바꾼 것과 같다
+      await still.click(act);
+      const where = (u) => u.match(/v=\w+|t=\d+|look=[^&]+/g).join();
+      await p.waitForFunction((u) => location.href.includes(u), still.url().match(/look=[^&]+/)[0]);
+      assert.equal(where(p.url()), where(still.url()));
+      assert.equal(await text(p, '#sky-clock'), await text(still, '#sky-clock'));
+    }
+    // 돌아가는 중에 다른 것을 눌러도 마지막에 고른 대로 된다
+    await p.click('[data-go=star]');
+    assert.ok(await p.evaluate(() => 'turn' in document.body.dataset));
+    await p.click('[data-face="90"]');
+    await p.waitForFunction(() => /v=star.*look=90\.0/.test(location.hash));
+    await p.click('[data-go=moon]'); await p.click('#sky-play');
+    await p.waitForFunction(() => /v=moon/.test(location.hash) && !/d=2026-12-22/.test(location.hash));
+    await p.click('[data-go=star]'); await p.click('[data-go=map]');
+    await p.waitForFunction(() => /v=map/.test(location.hash) && !document.body.dataset.fly, null, { timeout: 40000 });
+    assert.deepEqual([...p.errors, ...still.errors], []);
+    await still.context().close();
+    return p;
+  },
   async '날아가는 중에 누르면 바로 도착하고, 움직임 줄이기를 켠 기기에서는 날지 않는다'() {
     const p = await open(near, { reducedMotion: 'no-preference' });
     const fly = () => p.evaluate(() => document.body.dataset.fly);

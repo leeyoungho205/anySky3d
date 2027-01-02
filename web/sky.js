@@ -23,7 +23,7 @@ const FACING = {
   270: ['서쪽 하늘', '별들이 오른쪽 아래로 비스듬히 집니다.'],
 };
 
-export function createSky({ engine, state, redraw, save, toast }) {
+export function createSky({ engine, state, redraw, save, toast, turn }) {
   const s = {
     minute: null, info: null, month: [], now: null, target: 'rise', big: true, ghosts: true,
     opt: { land: true, air: true, constellations: true, trail: 'play', dust: true, track: true, moon: 1, paths: false, circles: false },
@@ -190,7 +190,7 @@ export function createSky({ engine, state, redraw, save, toast }) {
       const late = seen ? (Math.round(seen.minute) - Math.round(ev.minute)) * (rise ? 1 : -1) : null;
       body.replaceChildren(
         h('div', { class: 'seg', role: 'group', 'aria-label': '해돋이와 해넘이' }, ...[['rise', '해돋이'], ['set', '해넘이']].map(([k, t]) =>
-          h('button', { type: 'button', 'aria-pressed': String(s.target === k), onclick: () => { s.target = k; enter('sun'); save(); } }, t))),
+          h('button', { type: 'button', 'aria-pressed': String(s.target === k), onclick: () => turn(() => { s.target = k; enter('sun'); }) }, t))),
         facts([
           ['지평선 기준', clock(ev.minute)],
           s.opt.land && ['이 자리에서 보이는 때', seen ? clock(seen.minute) : '보이지 않음'],
@@ -413,6 +413,23 @@ export function createSky({ engine, state, redraw, save, toast }) {
     drawInfo();
     redraw();
   }
+  /** 지금 보는 곳과 시각 */
+  const view = () => ({ look: [...engine.look()], minute: s.minute });
+  /** from에서 지금 맞춰 둔 화면까지, 그 사이의 시각을 흘려보내며 고개를 돌린다 */
+  function glide(from) {
+    const to = view(), [yaw, alt, fov] = from.look, turned = ((to.look[0] - yaw + 540) % 360) - 180, later = to.minute - from.minute;
+    if (s.lock) engine.lock_stars(false);
+    return {
+      time: 1500 + Math.min(1300, Math.abs(later) * 1.6),
+      move: (k) => {
+        const e = k * k * (3 - 2 * k), m = from.minute + later * e;
+        engine.set_sky_time(...ymd(), m);
+        engine.set_look(yaw + turned * e, alt + (to.look[1] - alt) * e, fov * (to.look[2] / fov) ** e);
+        $('sky-clock').textContent = clock(m);
+      },
+      land: () => { engine.set_look(...to.look); applyTime(); if (s.lock) engine.lock_stars(true); },
+    };
+  }
   /** 처음 한 번만 */
   function tip() {
     try { if (localStorage.getItem('anysky3d-star')) return; localStorage.setItem('anysky3d-star', '1'); } catch { return; }
@@ -433,7 +450,7 @@ export function createSky({ engine, state, redraw, save, toast }) {
   let face = null;
   const stars = () => JSON.parse(engine.sky_labels()).filter((l) => l[1] === 'star' || l[1] === 'planet').map((l) => l[0]);
   return {
-    enter, stop, setDate, placeLabels, drawBar,
+    enter, view, glide, stop, setDate, placeLabels, drawBar,
     refresh: () => { applyDay(); },
     farState: (v) => { s.far = v; if (state.mode !== 'map' && s.info) applyDay(); },
     /** 하늘을 눌렀을 때: 가까운 별을 고르고, 빈 하늘이면 놓는다 */
